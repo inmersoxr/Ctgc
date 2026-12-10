@@ -1,0 +1,76 @@
+name: CTGC integration
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/core-integration.yml'
+      - 'src/**'
+      - 'server/**'
+      - 'tests/**'
+      - 'ops/local-core/**'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run build
+      - name: Run browser circuits
+        run: |
+          export CHROMIUM=$(node --input-type=module -e "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())")
+          export CTGC_URL=http://127.0.0.1:4300/
+          node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4300 --strictPort &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry 15 --retry-connrefused --retry-delay 1 "$CTGC_URL" >/dev/null
+          node tests/browser.mjs
+
+  real-core:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check private Core access
+        shell: bash
+        env:
+          CORE_TOKEN: ${{ secrets.CTGC_CORE_READ_TOKEN }}
+        run: |
+          if [[ -z "$CORE_TOKEN" ]]; then
+            echo "::error::CTGC_CORE_READ_TOKEN debe tener Contents: read en drbrownlabs-afk/ENTITY_CORE."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: drbrownlabs-afk/ENTITY_CORE
+          ref: f97074598527776fc0ead31255971a29a8f1a193
+          token: ${{ secrets.CTGC_CORE_READ_TOKEN }}
+          path: entity-core
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python -m pip install -r entity-core/services/entity-api/requirements.lock
+      - run: python -m pip check
+      - name: Test authenticated Core with persistent SQLite
+        run: python tests/run-core-live.py entity-core/services/entity-api

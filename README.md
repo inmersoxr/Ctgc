@@ -52,3 +52,17 @@ GitHub Pages sirve la **demo local**. La pantalla de administración recursiva y
 El comando `node scripts/core-preflight.mjs` comprueba, desde un entorno de servidor, el endpoint de estado usado por el cliente de CONECTA y valida el espacio de la credencial. Sus entradas son `CTGC_ENTITY_ORIGIN` (origen HTTPS), `CTGC_ENTITY_SPACE` y `CTGC_ENTITY_TOKEN`. Configura el token mediante un mecanismo seguro de variables de servidor, sin prefijo de Vite. La comprobación es de solo lectura. La integración conectada requiere acceso a los contratos vigentes de Entity Core, un espacio exclusivo de CTGC y autorización de despliegue de Cloudflare para ese proyecto.
 
 Para inspeccionar la topología referencial que se enviaría a Core, ejecuta `node scripts/core-reference-import.mjs` sin argumentos. Incluye organización, instalaciones y recursos espaciales con sus identificadores estables. El modo `--apply` verifica el espacio con las mismas variables, usa lotes con claves de reintento y comprueba la relación Dirección → CTGC después del registro. El importador se comprobó contra la API HTTPS de una instancia local de ENTITY_CORE (revisión `f970745`), con una base nueva y un cliente de prueba exclusivo. Ejecutarlo dos veces conservó 53 entidades, 36 relaciones y 7 lotes. La lectura del grafo devolvió Dirección → CTGC y una configuración de espacio distinta se rechazó antes de escribir. La conexión a un espacio remoto de CTGC y el flujo contextual con Scorpio siguen pendientes.
+
+## Host temporal de Core y pruebas de integración
+
+El instalador de [ops/local-core](ops/local-core/) ejecuta el Core original mediante Python 3.12 y SQLite. El paquete privado que se entrega a la computadora incluye el runtime de la revisión fijada y los hashes de las credenciales. En Windows, `Iniciar-CTGC.cmd` arranca Core y un Cloudflare Quick Tunnel. Python y SQLite guardan el escenario en `%LOCALAPPDATA%\CTGC\EntityCore`, y la URL de un Quick Tunnel puede cambiar al reiniciar el proceso.
+
+| Función | Modo independiente |
+| --- | --- |
+| Autenticación Bearer, permisos y aislamiento de espacios | Core |
+| Persistencia, entidades, relaciones y lectura del grafo | SQLite |
+| Entidadizador, observaciones, eventos y capacidades del Núcleo | APIs de Core sobre SQLite |
+| Estado de la cola contextual | `/v1/context/status` se consulta en Core. Indica `enabled: false` |
+| Consultas y suscripciones NGSI-LD, proyección sobre Scorpio | Requieren Scorpio y su PostgreSQL/PostGIS |
+
+[Test de Core en vivo](tests/run-core-live.py) verifica entidadización y reintentos, aislamiento, observación, invocación simulada, grafo y persistencia en reinicio con Scorpio desactivado. El workflow [CTGC integration](.github/workflows/core-integration.yml) ejecuta ese test en Windows y los circuitos existentes de navegador en Linux. Para el checkout privado, el repositorio CTGC requiere el secreto de Actions `CTGC_CORE_READ_TOKEN` con permiso de lectura de contenido exclusivamente en `drbrownlabs-afk/ENTITY_CORE`. El job de navegador puede ejecutarse independientemente. Las pruebas de navegador usan el escenario local de CTGC. Aún no constituyen una prueba del frontend conectado a un backend remoto.
