@@ -1,0 +1,14 @@
+[
+["club","Clubhouse","Servicios",-19,-7,8,6],["admin","Administración","Servicios",-10,-10,4,3],
+["hoyo","Hoyo 19","Gastronomía",-19,1,6,4],["snack","Snack Bar de Tenis","Gastronomía",-9,9,4,3],
+["cocina","Cocina central","Gastronomía",-12,-4,4,3],["salon","Salón principal","Eventos",-18,-15,7,4],
+["piscina","Piscina temperada","Bienestar",-7,-16,7,4],["humeda","Sauna, turco y vestidores","Bienestar",0,-17,4,4],
+["gym","Gimnasio","Bienestar",0,-11,4,4],["tenis","Tenis exterior","Deportes",-5,5,12,8],
+["cubierta","Tenis cubierto","Deportes",-3,13,10,5],["racquet","Racquet","Deportes",4,17,5,4],
+["golf","Campo de golf · 9 hoyos","Golf",16,-2,25,35],["driving","Driving range","Golf",21,19,12,5],
+["mini","Minigolf","Golf",8,13,6,5],["hipica","Picadero y salto","Hípica",-18,17,10,7],
+["establos","Establos","Hípica",-22,11,6,3],["futbol","Cancha de fútbol","Deportes",17,-21,12,6],
+["basket","Cancha de básquet","Deportes",6,-19,6,4],["juegos","Zona infantil","Servicios",-9,1,4,3],
+["parking","Estacionamiento","Accesos",-18,-23,13,5],["entrada","Acceso principal","Accesos",-27,-20,4,3],
+["tecnica","Infraestructura técnica","Servicios",-3,-23,6,3],["bodega","Bodega general","Servicios",-25,-10,4,4]
+]
