@@ -1,0 +1,37 @@
+ENTITY CORE PARA CTGC · INSTALACIÓN TEMPORAL
+
+1. Extrae todas las carpetas del paquete en una carpeta de tu usuario.
+2. Abre Docker Desktop. En Linux también sirve Docker Engine con Compose v2.
+3. Abre una terminal en la carpeta extraída y ejecuta:
+
+   Windows:      py -3 install.py
+   macOS/Linux:  python3 install.py
+
+   Python 3.9 o posterior. Docker debe usar contenedores Linux.
+   El instalador inicia Core, sus bases persistentes y Cloudflare Tunnel.
+   La primera descarga puede tardar varios minutos.
+4. Cuando aparezca “Endpoint HTTPS”, pega en el chat esa URL solamente.
+   Deja Docker abierto y evita que la computadora se suspenda durante la integración.
+
+El modo predeterminado obtiene un túnel temporal sin iniciar sesión en Cloudflare.
+La URL puede cambiar al reiniciar el conector. Con Docker abierto puedes cerrar
+la terminal. Para volver a consultar la URL, ejecuta install.py status con Python.
+Para detener los servicios sin borrar datos, ejecuta install.py stop.
+
+Si Docker no puede ejecutar las imágenes AMD64 de Scorpio/PostGIS, puedes
+iniciar con --core-only. Esto conserva Core y SQLite. La proyección contextual
+de Scorpio queda desactivada. En Apple Silicon el modo completo usa emulación.
+
+TÚNEL ESTABLE OPCIONAL
+En Cloudflare Zero Trust crea un túnel administrado y una ruta de aplicación
+pública para tu dominio. El servicio de origen debe ser http://core:8000.
+Ejecuta install.py --hostname TU.DOMINIO con Python. El instalador pide el
+token del túnel de forma oculta. Usa el token puro, sin el comando de Cloudflare.
+Si la computadora ya tiene un túnel temporal, este comando lo cambia al
+administrado conservando los volúmenes.
+
+CREDENCIALES
+El paquete contiene únicamente el hash de la credencial del importador Cloud.
+Core exige autenticación para las rutas /v1 y aísla el espacio ctgc. La carpeta
+.ctgc-state se genera al ejecutar y contiene configuración local privada.
+Conserva la carpeta extraída y los volúmenes de Docker entre reinicios.
