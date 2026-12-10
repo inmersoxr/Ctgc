@@ -4,8 +4,8 @@ import {canInspect,entityTypes,relations,spatialAnchor} from './entityGraph.mjs'
 import {money,roles} from './world.mjs';
 
 const date=new Intl.DateTimeFormat('es-EC',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Guayaquil'});
-export function RelationshipList({w,id,role,onOpen}) {
-  const links=relations(w,id,role);
+export function RelationshipList({w,id,role,onOpen,memberId}) {
+  const links=relations(w,id,role,memberId);
   const groups=Map.groupBy(links,x=>x.entity.type);
 
   return <div className="entity-relations">
@@ -19,7 +19,7 @@ export function RelationshipList({w,id,role,onOpen}) {
   </div>;
 }
 
-export default function EntityDetails({w,role,stack,onOpen,onBack,onClose,onMap}) {
+export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClose,onMap}) {
   const ref=useRef(null);
   const id=stack.at(-1);
   const entity=w.entities[id];
@@ -28,9 +28,9 @@ export default function EntityDetails({w,role,stack,onOpen,onBack,onClose,onMap}
     dialog.showModal();
     return ()=>{if(dialog.open)dialog.close();};
   },[]);
-  const visible=canInspect(entity,role);
+  const visible=canInspect(entity,role,memberId);
   const where=spatialAnchor(w,id);
-  const history=w.events.filter(e=>e.subject===id&&(role!=='member'||e.role==='member'));
+  const history=w.events.filter(e=>e.subject===id&&(role!=='member'||(e.role==='member'&&(e.actor??'m1')===memberId)));
   const details=visible&&[
     ['Estado',entity.state],['Área',entity.category],['Capacidad referencial',entity.capacity],
     ['Cantidad',entity.qty],['Importe',entity.amount!=null?money(entity.amount):null],
@@ -50,7 +50,7 @@ export default function EntityDetails({w,role,stack,onOpen,onBack,onClose,onMap}
       <dl>{details.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
       {where&&role!=='member'&&<button className="outline" onClick={()=>onMap(where)}><MapPin size={16}/> Localizar en 3D</button>}
       <h3>Entidades relacionadas</h3>
-      <RelationshipList {...{w,id,role,onOpen}}/>
+      <RelationshipList {...{w,id,role,onOpen,memberId}}/>
       <h3><Clock3 size={16}/> Historial</h3>
       {history.length?<ol className="entity-history">{history.map(e=><li key={e.id}><b>{e.action}</b><span>{roles[e.role]} · {date.format(new Date(e.at))}</span></li>)}</ol>:<p className="empty">Sin actividad registrada para esta entidad.</p>}
     </div>}

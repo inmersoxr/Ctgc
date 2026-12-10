@@ -1,21 +1,37 @@
 import React,{createContext,useContext,useEffect,useState,lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
-import {blocked,dishAvailable,isSocial,isSport,list,memberCard,money,roles} from './world.mjs';
+import {blocked,dishAvailable,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
 import AppMenu from './AppMenu.jsx';
+import {familyFor} from './applications.mjs';
 import {QRCodeSVG} from 'qrcode.react';
 import EntityDetails,{RelationshipList} from './EntityDetails.jsx';
 import {canInspect} from './entityGraph.mjs';
 import './style.css';
 const EntityContext=createContext(()=>{});
+const MemberContext=createContext('m1');
 const Twin=lazy(()=>import('./Twin.jsx'));
 const dates=new Intl.DateTimeFormat('es-EC',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Guayaquil'});
 const names={reserve:'Reserva confirmada',cancel:'Reserva cancelada',reschedule:'Reserva reprogramada',order:'Pedido enviado',prepare:'Preparación iniciada',ready:'Plato listo',deliver:'Pedido entregado',pay:'Cuenta liquidada',task:'Tarea registrada',advance:'Tarea actualizada',observe:'Observación recibida',confirm:'Alerta confirmada',invite:'Invitación emitida',access:'Acceso registrado',purchase:'Compra registrada',receive:'Recepción registrada',event:'Evento programado',member:'Membresía creada'};
-const shortcuts=[
-  ['ops','Vista general',Layers3],['sports','Reservas',CalendarDays],['events','Eventos',Flag],
-  ['food','Gastronomía',Utensils],['maintenance','Mantenimiento',Wrench],['security','Seguridad',ShieldCheck],['finance','Contabilidad',Wallet]
-];
+const profileNavigation={
+  ops:[['Recinto',Box,'recinto'],['Tareas',ListChecks,'tareas']],
+  member:[['Agenda',CalendarDays,'agenda'],['Reservas',Flag,'reservas'],['Carta',Utensils,'carta'],['Familia',Users,'familia']],
+  manager:[['Organización',Building2,'Organización del club'],['Presupuestos',Wallet,'Presupuestos'],['Documentos',ClipboardList,'Documentos y contratos'],['Auditoría',Activity,'Auditoría operativa']],
+  membership:[['Socios',Users,'Socios y familias'],['Cuotas',Wallet,'Cuotas de membresía'],['Invitados',ClipboardList,'Invitaciones']],
+  finance:[['Libro',Wallet,'Libro de movimientos'],['Cuentas',ClipboardList,'Cuentas por cobrar y pagar'],['Cierres',ListChecks,'Cierres']],
+  hr:[['Equipo',Users,'Equipo · turnos y asistencia'],['Nómina',Wallet,'Nómina simulada'],['Tareas',ListChecks,'Coordinación del departamento']],
+  food:[['Carta',Utensils,'Carta y recetas'],['Inventario',Box,'Inventario de cocina'],['Catering',Flag,'Catering por preparar']],
+  waiter:[['Mesas',Utensils,'Comanda y mesas'],['Pedidos',ClipboardList,'Seguimiento de pedidos'],['Solicitudes',ListChecks,'Solicitudes de atención']],
+  kitchen:[['Comandas',ClipboardList,'Pedidos de preparación']],
+  pos:[['Cuentas',Wallet,'Cuentas y liquidaciones'],['Recibos',ClipboardList,'Recibos simulados']],
+  purchase:[['Recepciones',ClipboardList,'Órdenes y recepción'],['Existencias',Box,'Existencias'],['Proveedores',Users,'Proveedores']],
+  sports:[['Agenda',CalendarDays,'Agenda deportiva'],['Clases',Flag,'Clases y torneos'],['Golf',MapPin,'Salidas de golf']],
+  events:[['Salones',Flag,'Salones y eventos'],['Agenda',CalendarDays,'Agenda de espacios sociales'],['Tareas',ListChecks,'Coordinación del departamento']],
+  cleaning:[['Tareas',ListChecks,'Órdenes y tareas']],
+  maintenance:[['Órdenes',Wrench,'Órdenes y tareas'],['Activos',Box,'Registro de activos']],
+  security:[['Lugares',MapPin,'Seguridad por instalación'],['Cámaras',Camera,'Centro de videovigilancia'],['Accesos',ShieldCheck,'Validación de acceso']]
+};
 const nextTask={Pendiente:'Iniciar','En curso':'Enviar a inspección',Inspección:'Cerrar tras inspección'};
 const firstDash=[
   ['Tenis exterior','Deportes','Disponible',CalendarDays],['Piscina temperada','Bienestar','Operativo',Activity],
@@ -25,7 +41,7 @@ function Tag({children}) {
   return <span className={'tag '+(/Bloqueada|Afectada|Observada|Sin señal|Agotado/.test(children)?'amber':'')}><i/>{children}</span>;
 }
 function Card({title,icon:Icon,children,action,className=''}) {
-  return <section className={'card '+className}><header className="card-head"><div>{Icon&&<Icon size={17}/>}<h2>{title}</h2></div>{action}</header>{children}</section>;
+  return <section className={'card '+className} data-section={title}><header className="card-head"><div>{Icon&&<Icon size={17}/>}<h2>{title}</h2></div>{action}</header>{children}</section>;
 }
 function Rows({data,empty='Todavía no hay registros.',render}) {
   return data.length?<div className="rows">{data.map(e=><div className="row" key={e.id}>{render(e)}</div>)}</div>:<p className="empty">{empty}</p>;
@@ -51,7 +67,7 @@ function TableQr({tables}) {
   </Card>;
 }
 function Form({label,onSubmit,children}) {
-  return <form className="form" onSubmit={e=>{e.preventDefault();onSubmit(formData(e));}}>{children}<button className="primary">{label}<ArrowUpRight size={15}/></button></form>;
+  return <form className="form" onSubmit={e=>{e.preventDefault();onSubmit(formData(e), new FormData(e.currentTarget));}}>{children}<button className="primary">{label}<ArrowUpRight size={15}/></button></form>;
 }
 function Global({w,role,select,go,selected,run,spatialOnly=false}) {
   const openEntity=useContext(EntityContext);
@@ -59,10 +75,11 @@ function Global({w,role,select,go,selected,run,spatialOnly=false}) {
   const [showLayers,setShowLayers]=useState(false);
   const [interior,setInterior]=useState('');
   const all=list(w,'site');
-  const reservations=list(w,'reservation');
+  const reservations=['reservation','tee','dining'].flatMap(type=>list(w,type));
   const current=w.entities[selected];
   const site=current?.site||current?.id;
-  const related=reservations.filter(r=>r.site===site&&r.state!=='Cancelada');
+  const profile=useContext(MemberContext);
+  const related=reservations.filter(r=>r.site===site&&r.state!=='Cancelada'&&(role!=='member'||participantsFor(w,profile).some(person=>person.id===r.member)));
   const tasks=list(w,'task').filter(t=>t.site===site&&t.state!=='Cerrada');
   const observations=list(w,'observation').filter(o=>o.site===site);
   const occupancy=new Map();
@@ -107,11 +124,14 @@ function Global({w,role,select,go,selected,run,spatialOnly=false}) {
     </div>
   </>;
 }
-function Booking({w,run,area='sports'}) {
+function Booking({w,run,area='sports',personal=false}) {
+  const memberId=useContext(MemberContext);
   const [editing,setEditing]=useState(null);
   const social=area==='social';
   const includes=social?isSocial:isSport;
   const places=list(w,'site').filter(includes);
+  const participants=personal?participantsFor(w,memberId):[];
+  const memberScope=new Set(participants.map(e=>e.id));
   const formatInput=instant=>new Date(instant-5*3600000).toISOString().slice(0,16);
   return <div className="work-grid">
     <Card title={editing?'Reprogramar reserva':'Nueva reserva'} icon={CalendarDays}>
@@ -119,17 +139,19 @@ function Booking({w,run,area='sports'}) {
         <Field name="site" label="Instalación" options={opts(places)} defaultValue={editing?.site}/>
         <Field name="label" label="Actividad" defaultValue={editing?.name} options={social?['Reunión social','Uso del espacio común']:['Reserva de socio','Clase de academia','Torneo']}/>
         <Field name="start" label="Horario · Ecuador" type="datetime-local" defaultValue={editing?formatInput(editing.start):future()}/>
+        {personal&&!editing&&<Field name="participant" label="Participante" options={opts(participants)}/>}
         <Field name="guests" label="Personas" type="number" min={1} defaultValue={editing?.guests||1}/>
         <Field name="duration" label="Duración en minutos" type="number" min={1} defaultValue={editing?(editing.end-editing.start)/60000:60}/>
       </Form>
     </Card>
     <Card title={social?"Agenda de espacios sociales":"Agenda deportiva"} icon={CalendarDays}>
-      <Rows data={list(w,'reservation').filter(e=>includes(w.entities[e.site]))} render={e=><><div className="row-main"><b>{w.entities[e.site].name}</b><small>{dates.format(e.start)} · {e.name}</small></div><Tag>{e.state}</Tag>{e.state!=='Cancelada'&&!e.event&&!e.session&&<><button className="outline" onClick={()=>setEditing(e)}>Reprogramar</button><button className="link" onClick={()=>run('cancel',{id:e.id})}>Cancelar</button></>}</>}/>
+      <Rows data={list(w,'reservation').filter(e=>includes(w.entities[e.site])&&(!personal||memberScope.has(e.member??'m1')))} render={e=><><div className="row-main"><b>{w.entities[e.site].name}</b><small>{dates.format(e.start)} · {e.name}{e.member&&w.entities[e.member]?' · '+w.entities[e.member].name:''}</small></div><Tag>{e.state}</Tag>{e.state!=='Cancelada'&&!e.event&&!e.session&&<><button className="outline" onClick={()=>setEditing(e)}>Reprogramar</button><button className="link" onClick={()=>run('cancel',{id:e.id})}>Cancelar</button></>}</>}/>
       {!social&&<Rows data={list(w,'academy')} render={e=><div className="row-main"><b>{e.name}</b><small>{e.instructor} · {e.state}</small></div>}/>}
     </Card>
   </div>;
 }
 function SportsActivities({w,role,run}) {
+  const memberId=useContext(MemberContext);
   return <div className="work-grid">
     {role==='sports'&&<Card title="Programar clase o torneo" icon={Flag}><Form label="Programar actividad" onSubmit={d=>run('schedule',{...d,start:ecuadorTime(d.start)})}>
       <Field name="name" label="Nombre de la actividad"/>
@@ -142,20 +164,61 @@ function SportsActivities({w,role,run}) {
     </Form></Card>}
     <Records w={w} type="session" title="Clases y torneos" actions={e=><>
       <small>{dates.format(e.start)} · {w.entities[e.staff]?.name} · {list(w,'enrollment').filter(a=>a.session===e.id).length}/{e.capacity} inscritos</small>
-      {role==='member'&&(list(w,'enrollment').some(a=>a.session===e.id&&a.member==='m1')?<Tag>Inscrito</Tag>:<button className="outline" onClick={()=>run('enroll',{id:e.id})}>Inscribirme</button>)}
+      {role==='member'&&<Form label="Inscribir participante" onSubmit={d=>run('enroll',{...d,id:e.id})}><Field name="participant" label="Participante" options={opts(participantsFor(w,memberId))}/></Form>}
     </>}/>
   </div>;
 }
-function Food({w,role,run,tableContext=null}) {
+function FamilyAgenda({w,run,onDining}) {
+  const memberId=useContext(MemberContext);
+  const participants=participantsFor(w,memberId);
+  const scope=new Set(participants.map(e=>e.id));
+  const invitations=list(w,'teeInvite').filter(e=>e.member===memberId);
+  const accepted=new Set(invitations.filter(e=>e.state==='Aceptada').map(e=>e.tee));
+  const agenda=['reservation','tee','dining'].flatMap(type=>list(w,type)).filter(e=>scope.has(e.member??(e.type==='reservation'&&!e.session&&!e.event?'m1':null))||accepted.has(e.id));
+  agenda.push(...list(w,'enrollment').filter(e=>scope.has(e.member)).map(e=>{
+    const session=w.entities[e.session];
+    return {...e,start:session.start,end:session.end};
+  }));
+  agenda.sort((a,b)=>a.start-b.start);
+  const restaurants=list(w,'site').filter(e=>list(w,'table').some(t=>t.site===e.id));
+  return <div className="work-grid">
+    <Card title="Agenda personal y familiar" icon={CalendarDays}>
+      <Rows data={agenda} render={e=><>
+        <div className="row-main"><b>{e.name} · {w.entities[e.site]?.name}</b><small>{dates.format(e.start)} · {w.entities[e.member]?.name??w.entities.m1.name}{e.table?' · '+w.entities[e.table]?.name:''}</small></div>
+        <Tag>{e.state}</Tag>
+        {['tee','dining'].includes(e.type)&&e.member===memberId&&['Confirmada','Afectada'].includes(e.state)&&<button className="outline" onClick={()=>run('cancelAgenda',{id:e.id})}>Cancelar reserva</button>}
+        {e.type==='dining'&&e.member===memberId&&e.state==='Confirmada'&&<button className="primary" onClick={()=>run('checkInDining',{id:e.id})}>Confirmar llegada</button>}
+        {e.type==='dining'&&e.member===memberId&&['Confirmada','Llegó'].includes(e.state)&&<button className="primary" onClick={()=>onDining(e)}>Abrir mi carta</button>}
+      </>}/>
+    </Card>
+    <Records w={w} type="notice" title="Avisos de tu agenda" filter={e=>scope.has(e.member)}/>
+    <Card title="Salida de golf" icon={Flag}>
+      <Form label="Reservar salida" onSubmit={(d,fields)=>run('tee',{start:ecuadorTime(d.start),invited:fields.getAll('tee-invite')})}>
+        <Field name="start" label="Hora de salida" type="datetime-local" defaultValue={future().slice(0,11)+'11:00'}/>
+        <fieldset className="agenda-invites"><legend>Invitar a otros socios</legend>{list(w,'member').filter(e=>e.id!==memberId).map(e=><label key={e.id}><input type="checkbox" name="tee-invite" value={e.id}/> {e.name}</label>)}</fieldset>
+      </Form>
+      <Rows data={invitations} render={e=><><div className="row-main"><b>Salida de golf · {w.entities[e.bookedBy]?.name}</b><small>{dates.format(e.start)}</small></div><Tag>{e.state}</Tag>{e.state==='Pendiente'&&['Aceptada','Rechazada'].map(state=><button className="outline" key={state} onClick={()=>run('teeReply',{id:e.id,state})}>{state==='Aceptada'?'Aceptar':'Rechazar'}</button>)}</>}/>
+    </Card>
+    <Card title="Reservar desayuno, almuerzo o cena" icon={Utensils}><Form label="Reservar mesa" onSubmit={d=>run('dining',{...d,start:ecuadorTime(d.start)})}>
+      <Field name="site" label="Restaurante" options={opts(restaurants)}/>
+      <Field name="start" label="Hora de servicio" type="datetime-local" defaultValue={future().slice(0,11)+'13:00'}/>
+      <Field name="duration" label="Duración en minutos" type="number" min={1} defaultValue={90}/>
+      <Field name="guests" label="Comensales" type="number" min={1} defaultValue={3}/>
+    </Form></Card>
+  </div>;
+}
+
+function Food({w,role,run,tableContext=null,tableSession=null,dining=null}) {
+  const memberId=useContext(MemberContext);
   const [previewDish,setPreviewDish]=useState(null);
-  const [site,setSite]=useState(tableContext?.site||'hoyo'),[cart,setCart]=useState({}),[note,setNote]=useState(''),[sound,setSound]=useState(false),[station,setStation]=useState('');
-  const orders=list(w,'order').filter(e=>e.site===site&&(role!=='member'||e.member==='m1')&&(!tableContext||e.table===tableContext.id));
+  const [site,setSite]=useState(tableContext?.site||dining?.site||'hoyo'),[cart,setCart]=useState({}),[note,setNote]=useState(''),[sound,setSound]=useState(false),[station,setStation]=useState('');
+  const orders=list(w,'order').filter(e=>e.site===site&&(role!=='member'||(tableContext?e.table===tableContext.id&&e.tableSession===tableSession:e.member===memberId)));
   const dishes=list(w,'dish').filter(e=>e.site===site);
-  const tables=list(w,'table').filter(e=>e.site===site&&(!tableContext||e.id===tableContext.id));
+  const tables=list(w,'table').filter(e=>e.site===site&&(!tableContext||e.id===tableContext.id)&&(!dining||e.id===dining.table));
   const [audio] = useState(()=>({context:null}));
   useEffect(()=>()=>{audio.context?.close();},[audio]);
   useEffect(()=>{
-    if(!sound||role!=='kitchen'||w.events[0]?.action!=='order'||w.entities[w.events[0].subject]?.site!==site)return;
+    if(!sound||role!=='kitchen'||w.events[0]?.action!=='order'||(w.entities[w.events[0].subject]?.site!==site||w.entities[w.events[0].subject]?.state!=='En cocina'))return;
     const c=audio.context;
     if(!c)return;
     const o=c.createOscillator(),g=c.createGain();
@@ -166,30 +229,31 @@ function Food({w,role,run,tableContext=null}) {
     if(role==='member')await run('previewDish',{id:d.id},{quiet:true});
   };
   const recommended=dishes.find(d=>dishAvailable(w,d));
-  return <><div className="toolbar">{tableContext?<><strong>{w.entities[site]?.name} · {tableContext.name}</strong><span className="tag">Mesa identificada por QR</span></>:<label>Establecimiento <select value={site} onChange={e=>{setSite(e.target.value);setCart({});setStation('');}}><option value="hoyo">Hoyo 19</option><option value="snack">Snack Bar de Tenis</option></select></label>}{role==='kitchen'&&<><label>Estación <select value={station} onChange={e=>setStation(e.target.value)}><option value="">Todas</option>{[...new Set(dishes.map(d=>d.station))].map(x=><option key={x}>{x}</option>)}</select></label><button className="outline" onClick={()=>{if(!sound){audio.context??=new AudioContext();audio.context.resume();}setSound(!sound);}}>{sound?'Silenciar alertas':'Activar sonido'}</button></>}</div>
+  return <><div className="toolbar">{tableContext?<><strong>{w.entities[site]?.name} · {tableContext.name}</strong><span className="tag">Mesa identificada por QR</span></>:dining?<strong>{w.entities[site]?.name} · {w.entities[dining.table]?.name}</strong>:<label>Establecimiento <select value={site} onChange={e=>{setSite(e.target.value);setCart({});setStation('');}}><option value="hoyo">Hoyo 19</option><option value="snack">Snack Bar de Tenis</option></select></label>}{role==='kitchen'&&<><label>Estación <select value={station} onChange={e=>setStation(e.target.value)}><option value="">Todas</option>{[...new Set(dishes.map(d=>d.station))].map(x=><option key={x}>{x}</option>)}</select></label><button className="outline" onClick={()=>{if(!sound){audio.context??=new AudioContext();audio.context.resume();}setSound(!sound);}}>{sound?'Silenciar alertas':'Activar sonido'}</button></>}</div>
     {role==='member'&&recommended&&<div className="guide"><Utensils size={17}/><span><b>Sugerencia de la casa</b> · {recommended.name}</span><button className="outline" onClick={()=>choosePreview(recommended)}>Ver sugerencia</button></div>}
     {(role==='member'||role==='waiter'||role==='food')&&<div className="work-grid">
       <Card title={role==='food'?'Carta y recetas':'Carta digital'} icon={Utensils}><div className="menu">{dishes.map(d=><article key={d.id}><div className="dish-art"><img src={import.meta.env.BASE_URL+'media/'+(d.id==='steak'?'steak':'fruit')+'.webp'} alt={d.name+' · imagen referencial'}/></div><small>{d.station} · Imagen referencial</small><h3>{d.name}</h3><p>{Object.keys(d.recipe).map(id=>w.entities[id].name).join(' · ')}</p><strong>{money(d.price)}</strong>
       {role==='food'?<><small>{d.views||0} vistas · {list(w,'order').flatMap(o=>o.lines).filter(l=>l.dish===d.id).reduce((n,l)=>n+l.qty,0)} porciones pedidas</small><button className="outline" onClick={()=>run('pauseDish',{id:d.id})}>{d.paused?'Reactivar plato':'Pausar plato'}</button><Form label="Guardar precio"  onSubmit={data=>run('menu',{...data,id:d.id})}><Field name="price" label="Precio en centavos" type="number" min={1} defaultValue={d.price}/></Form></>:<><button className="link" onClick={()=>choosePreview(d)}>Ver sobre la mesa</button><button className="outline" disabled={!dishAvailable(w,d)} onClick={()=>setCart({...cart,[d.id]:(cart[d.id]||0)+1})}>{dishAvailable(w,d)?'Agregar al pedido':d.paused?'En pausa':'Agotado'}</button></>}</article>)}</div></Card>
       {role==='food'?<Records w={w} type="stock" title="Inventario de cocina"/>:<Card title={role==='waiter'?'Comanda y mesas':'Mi pedido'} icon={ClipboardList}>
         <div className="cart">{Object.entries(cart).map(([id,n])=><div className="row" key={id}><b className="row-main">{n} × {w.entities[id].name}</b><button className="link" onClick={()=>setCart(Object.fromEntries(Object.entries({...cart,[id]:n-1}).filter(([,q])=>q>0)))}>Quitar</button></div>)}</div>
-        <Form label="Enviar a cocina" onSubmit={d=>run('order',{table:d.table,lines:Object.entries(cart).map(([id,qty])=>({id,qty,note}))}).then(ok=>{if(ok){setCart({});setNote('');}})}>
-          <Field name="table" label="Mesa" options={opts(tables)}/><label className="field">Personalización<input value={note} onChange={e=>setNote(e.target.value)} placeholder="Sin sal, alergias…" maxLength={120}/></label>
+        <Form label="Enviar a cocina" onSubmit={d=>run('order',{table:d.table,member:d.member,dining:dining?.id,lines:Object.entries(cart).map(([id,qty])=>({id,qty,note}))}).then(ok=>{if(ok){setCart({});setNote('');}})}>
+          <Field name="table" label="Mesa" options={opts(tables)}/>{role==='waiter'&&<Field name="member" label="Cuenta del socio" required={false} options={[['','Sin cargo a socio'],...opts(list(w,'member'))]}/>}<label className="field">Personalización<input value={note} onChange={e=>setNote(e.target.value)} placeholder="Sin sal, alergias…" maxLength={120}/></label>
         </Form>
         {role==='member'&&<Form label="Solicitar atención" onSubmit={d=>run('service',d)}><Field name="table" label="Mesa de la solicitud" options={opts(tables)}/><Field name="name" label="Tipo de atención" options={['Solicitar mesero','Solicitar cuenta','Solicitar agua']}/></Form>}
         {role==='waiter'&&<div className="table-plan">{tables.map(t=><button className="outline" key={t.id} disabled={t.state!=='Libre'} onClick={()=>run('table',{id:t.id,guests:2})}>{t.name} · {t.state}</button>)}</div>}
       </Card>}
     </div>}
-    {['waiter','food'].includes(role)&&<TableQr tables={tables}/>}
+    {['waiter','food'].includes(role)&&<><Records w={w} type="dining" title="Reservas de mesa" filter={e=>e.site===site} actions={e=>role==='waiter'&&e.state==='Confirmada'&&<button className="outline" onClick={()=>run('checkInDining',{id:e.id})}>Confirmar llegada</button>}/><TableQr tables={tables}/></>}
     <Card title={role==='kitchen'?'Pedidos de preparación':role==='pos'?'Cuentas y liquidaciones':'Seguimiento de pedidos'} icon={ListChecks} action={role==='pos'&&<button className="outline" onClick={()=>run('close',{site})}>Cerrar caja</button>}>
+      {role==='kitchen'&&<Rows data={orders.filter(o=>o.state==='Programado')} render={o=><><span className="row-main"><b>{o.name} · Programado</b><small>Servicio {dates.format(o.serviceAt)}</small></span><button className="outline" onClick={()=>run('releaseOrder',{id:o.id})}>Liberar preparación</button></>}/>}
       <div className="tickets">{orders.filter(o=>role!=='kitchen'||(o.state==='En cocina'&&o.lines.some(l=>!station||l.station===station))).map(o=><article key={o.id}><header><h3>{o.name}</h3><Tag>{o.state}</Tag></header><small>{(w.entities[o.table]?.name||w.entities[o.event]?.name)} · {dates.format(new Date(o.at))}</small>
       {o.lines.filter(l=>!station||l.station===station).map(l=><div className="ticket-line" key={l.id}><b>{l.qty} × {l.name}</b><small>{l.station} · {l.state}{l.note?' · '+l.note:''}</small>{role==='waiter'&&l.state==='Pendiente'&&<Form label="Modificar comanda" onSubmit={d=>run('modify',{...d,id:o.id,line:l.id})}><Field name="qty" label="Cantidad" type="number" min={1} defaultValue={l.qty}/><Field name="note" label="Observaciones" required={false} defaultValue={l.note}/></Form>}{role==='kitchen'&&l.state!=='Listo'&&<button className="outline" onClick={()=>run(l.state==='Pendiente'?'prepare':'ready',{id:o.id,line:l.id})}>{l.state==='Pendiente'?'Iniciar':'Marcar listo'}</button>}</div>)}
       {role==='waiter'&&o.state==='Listo'&&<button className="primary" onClick={()=>run('deliver',{id:o.id})}>Confirmar entrega</button>}
-      {role==='member'&&o.state==='Entregado'&&!o.paymentRequest&&<Form label="Pedir la cuenta" onSubmit={d=>run('requestBill',{...d,id:o.id})}><Field name="method" label="Método solicitado" options={['Mercado Pago simulado','Efectivo','Membresía']}/></Form>}
+      {role==='member'&&o.state==='Entregado'&&!o.paymentRequest&&<Form label="Pedir la cuenta" onSubmit={d=>run('requestBill',{...d,id:o.id})}><Field name="method" label="Método solicitado" options={['Mercado Pago simulado','Efectivo',...(!tableContext?['Membresía']:[])]}/></Form>}
       {o.paymentRequest&&<small>Cuenta solicitada · {o.paymentRequest}</small>}
       {role==='member'&&o.state==='Entregado'&&o.paymentRequest==='Mercado Pago simulado'&&<button className="primary" onClick={()=>run('tablePay',{id:o.id,method:o.paymentRequest})}>Simular pago desde la mesa</button>}
       {role==='member'&&o.state==='Liquidado'&&(!list(w,'review').some(r=>r.order===o.id)?<Form label="Enviar reseña" onSubmit={d=>run('review',{...d,id:o.id})}><Field name="rating" label="Puntuación" options={['5','4','3','2','1']}/><Field name="comment" label="Comentario" required={false}/></Form>:<div><small>Reseña guardada.</small>{list(w,'review').find(r=>r.order===o.id)?.rating>=4&&<a className="link" href="https://www.google.com/maps/search/?api=1&query=Cuenca+Tenis+%26+Golf+Club" target="_blank" rel="noreferrer">Buscar el club en Google</a>}</div>)}
-      {role==='pos'&&!o.event&&o.state==='Entregado'&&<Form label={'Liquidar '+money(o.total)} onSubmit={d=>run('pay',{...d,id:o.id})}><Field name="method" label="Forma de pago" options={['Membresía','Tarjeta simulada','Mercado Pago simulado','Efectivo']} defaultValue={o.paymentRequest}/><Field name="discount" label="Descuento (%)" type="number" min={0} defaultValue={0}/><Field name="parts" label="Dividir recibo" options={[[1,'Una parte'],[2,'Dos partes']]}/></Form>}
+      {role==='pos'&&!o.event&&o.state==='Entregado'&&<Form label={'Liquidar '+money(o.total)} onSubmit={d=>run('pay',{...d,id:o.id})}><Field name="method" label="Forma de pago" options={[...(o.member?['Membresía']:[]),'Tarjeta simulada','Mercado Pago simulado','Efectivo']} defaultValue={o.paymentRequest}/><Field name="discount" label="Descuento (%)" type="number" min={0} defaultValue={0}/><Field name="parts" label="Dividir recibo" options={[[1,'Una parte'],[2,'Dos partes']]}/></Form>}
       </article>)}</div>
       {!orders.length&&<p className="empty">Aún no hay pedidos en este establecimiento.</p>}
     </Card>{previewDish&&<DishPreview dish={previewDish} close={()=>setPreviewDish(null)}/>}{role==='waiter'&&<Records w={w} type="service" title="Solicitudes de atención" filter={e=>e.site===site} actions={e=>e.state==='Pendiente'&&<button className="outline" onClick={()=>run('serve',{id:e.id})}>Marcar atendida</button>}/>}{role==='pos'&&<Records w={w} type="receipt" title="Recibos simulados" filter={e=>w.entities[e.order]?.site===site}/>}{role==='food'&&<><Records w={w} type="event" title="Catering por preparar" filter={e=>w.entities[e.dish]?.site===site} actions={e=>!list(w,'order').some(o=>o.event===e.id)&&<button className="outline" onClick={()=>run('catering',{id:e.id})}>Enviar catering a cocina</button>}/><Records w={w} type="review" title="Reseñas de este local" filter={e=>e.site===site}/><DepartmentTasks w={w} run={run} department="Gastronomía"/></>}
@@ -206,7 +270,7 @@ function DishPreview({dish,close}) {
 function Records({w,type,title,actions,filter=()=>true,extra}) {
   const openEntity=useContext(EntityContext);
   const arr=list(w,type).filter(filter);
-  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),e.guests&&e.guests+' asistentes'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
+  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),Number.isFinite(e.start)&&dates.format(e.start),e.guests&&e.guests+' personas'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
 }
 function DepartmentTasks({w,run,department}) {
   return <Records w={w} type="task" title="Coordinación del departamento" filter={e=>e.department===department} actions={e=>nextTask[e.state]&&<>
@@ -240,12 +304,55 @@ function Security({w,run,selected,select,go}) {
     <div className="camera-wall">{cameras.map(e=><article key={e.id} className={selected===e.id?'selected-camera':''}><div className="camera-feed"><video muted loop playsInline controls preload="metadata" src={import.meta.env.BASE_URL+'media/'+e.stream+'.webm'}/><span>● SIMULACIÓN</span></div><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{e.state} · {e.coverage}</small><button className="link" onClick={()=>{select(e.id);go('ops',e.id);}}><MapPin size={14}/> Localizar en 3D</button></article>)}</div>
   </Card><div className="work-grid"><Card title="Percepción y telemetría" icon={Radio}><Form label="Emitir observación" onSubmit={d=>run('observe',d)}>
     <Field name="camera" label="Fuente" options={opts([...cameras,...list(w,'sensor')])} defaultValue={selected}/><Field name="kind" label="Medición" options={['Conteo anónimo','Ocupación','Flujo agregado','Congestión','Estacionamiento','Temperatura','Incidencia','Fuera de servicio']}/><Field name="value" label="Lectura simulada" type="number" min={1} defaultValue={12}/>
-  </Form></Card><Card title="Observaciones" icon={Activity}><Rows data={list(w,'observation')} render={e=><><div className="row-main"><b>{e.name} · {e.value}</b><small>{w.entities[e.source].name} · {dates.format(new Date(e.at))} · {e.confidence*100}% de confianza simulada</small></div><Tag>{e.state}</Tag>{e.state==='Observada'&&<button className="outline" onClick={()=>run('confirm',{id:e.id})}>Confirmar y asignar</button>}</>}/></Card>
+  </Form></Card><Card title="Observaciones" icon={Activity}><Rows data={list(w,'observation')} render={e=><><div className="row-main"><b>{e.name} · {e.value}</b><small>{w.entities[e.source].name} · {dates.format(new Date(e.at))} · {e.confidence*100}% de confianza simulada</small></div><Tag>{e.state}</Tag>{e.state==='Observada'&&<Form label="Confirmar y asignar" onSubmit={d=>run('confirm',{...d,id:e.id})}>
+    <Field name="department" label="Equipo" options={['Seguridad','Mantenimiento','Limpieza']}/>
+    <label className="check"><input type="checkbox" name="blocking"/> Bloquear la instalación durante la intervención</label>
+  </Form>}</>}/></Card>
   <Card title="Validación de acceso" icon={ShieldCheck}><Form label="Validar código" onSubmit={d=>run('access',d)}><Field name="code" label="Código de invitación o carnet"/></Form></Card>
   <Records w={w} type="invite" title="Invitaciones de acceso"  actions={e=>e.state!=='Salió'&&<button className="outline" onClick={()=>run('access',{id:e.id})}>{e.state==='Invitado'?'Validar entrada':'Registrar salida'}</button>}/>
   <Records w={w} type="access" title="Historial de accesos"/>
   </div><TaskBoard w={w} role="security" run={run}/></>;
 }
+function WeddingDesk({w,role,run}) {
+  const memberId=useContext(MemberContext);
+  return <>
+    {role==='member'&&<Card title="Solicitar matrimonio" icon={Flag}><Form label="Enviar solicitud de matrimonio" onSubmit={d=>run('weddingRequest',{...d,start:ecuadorTime(d.start)})}>
+      <Field name="name" label="Nombre del evento"/>
+      <Field name="site" label="Salón" options={opts(list(w,'site').filter(e=>e.category==='Eventos'))}/>
+      <Field name="start" label="Fecha del matrimonio" type="datetime-local" defaultValue={future()}/>
+      <Field name="duration" label="Duración en minutos" type="number" min={1} defaultValue={180}/>
+      <Field name="guests" label="Invitados" type="number" min={1} defaultValue={120}/>
+    </Form></Card>}
+    <Records w={w} type="eventRequest" title="Solicitudes y cotizaciones" filter={e=>role!=='member'||e.member===memberId} actions={e=><>
+      {e.budget&&<strong>{money(e.budget*100)}</strong>}
+      {role==='member'&&e.state==='Cotizada'&&<button className="primary" onClick={()=>run('acceptWedding',{id:e.id})}>Confirmar contratación simulada</button>}
+      {role==='events'&&e.state==='Solicitada'&&<Form label="Enviar cotización" onSubmit={d=>run('quoteWedding',{...d,id:e.id})}>
+        <Field name="budget" label="Importe de cotización" type="number" min={1}/>
+        <Field name="contract" label="Referencia de contrato"/>
+        <Field name="catering" label="Servicios incluidos"/>
+        <Field name="dish" label="Plato de catering" required={false} options={[[ '', 'Sin plato seleccionado' ],...opts(list(w,'dish'))]}/>
+        <Field name="servings" label="Porciones de catering" type="number" min={1} defaultValue={1}/>
+      </Form>}
+    </>}/>
+  </>;
+}
+
+function OrganizationChart({w,run}) {
+  const openEntity=useContext(EntityContext);
+  const [id,setId]=useState('ctgc');
+  const byId=w.entities[id]||w.entities.ctgc;
+  const units=list(w,'organization').filter(e=>e.parent===byId.id);
+  return <Card title="Organización del club" icon={Building2}>
+    <div className="site-info">
+      {byId.parent&&<button className="link" onClick={()=>setId(byId.parent)}>Volver a {w.entities[byId.parent].name}</button>}
+      <h3>{byId.name}</h3><Tag>{byId.category}</Tag>
+      <button className="link" onClick={()=>openEntity(byId.id)}>Abrir ficha de entidad</button>
+    </div>
+    <Rows data={units} empty="Esta unidad todavía no tiene subunidades." render={e=><button className="plain entity-name" onClick={()=>setId(e.id)}><b>{e.name}</b> <ChevronRight size={13}/></button>}/>
+    <Form label="Crear unidad" onSubmit={d=>run('newUnit',{...d,parent:byId.id})}><Field name="name" label="Nombre de la nueva unidad"/></Form>
+  </Card>;
+}
+
 function Management({w,role,run}) {
   if(role==='maintenance'||role==='cleaning')return <TaskBoard {...{w,role,run}}/>;
   const config={
@@ -261,13 +368,14 @@ function Management({w,role,run}) {
     {role==='membership'&&<><Records w={w} type="member" title="Socios y familias"/><Records w={w} type="agreement" title="Convenios"/><Card title="Cuotas de membresía" icon={Wallet}><Form label="Registrar cuota" onSubmit={d=>run('dues',d)}><Field name="id" label="Socio" options={opts(list(w,'member'))}/><Field name="amount" label="USD" type="number" min={1}/></Form></Card><Invite w={w} run={run}/></>}
     {role==='hr'&&<><Records w={w} type="staff" title="Equipo · turnos y asistencia" actions={e=><button className="outline" onClick={()=>run('staff',{id:e.id})}>{e.state==='Presente'?'Registrar salida':'Marcar asistencia'}</button>}/><Card title="Nómina simulada" icon={Wallet}><Form label="Registrar nómina" onSubmit={d=>run('payroll',d)}><Field name="id" label="Empleado" options={opts(list(w,'staff'))}/><Field name="amount" label="Importe USD" type="number" min={1}/></Form></Card><DepartmentTasks w={w} run={run} department="Recursos humanos"/></>}
     {role==='finance'&&<><Records w={w} type="entry" title="Libro de movimientos" extra={<button className="outline" onClick={()=>run('close',{})}>Conciliar y cerrar</button>}/><Records w={w} type="entry" title="Cuentas por cobrar y pagar" filter={e=>['Por cobrar','Por pagar'].includes(e.account)} actions={e=>!e.settled&&<button className="outline" onClick={()=>run('settle',{id:e.id})}>{e.account==='Por cobrar'?'Registrar cobro':'Registrar pago'}</button>}/><Records w={w} type="close" title="Cierres"/><Records w={w} type="receipt" title="Recibos"/><DepartmentTasks w={w} run={run} department="Contabilidad"/></>}
-    {role==='manager'&&<><Records w={w} type="budget" title="Presupuestos" actions={e=><small>Ejecutado: {money(-list(w,'entry').filter(m=>m.budget===e.id).reduce((sum,m)=>sum+m.amount,0))}</small>}/><Card title="Documentos y contratos" icon={ClipboardList}><Form label="Registrar documento" onSubmit={d=>run('document',d)}><Field name="name" label="Documento"/></Form><Rows data={list(w,'document')} render={e=><b>{e.name}</b>}/></Card><Records w={w} type="entry" title="Ingresos y egresos"/><Card title="Auditoría operativa" icon={Activity}><Rows data={w.events.slice(0,20)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {roles[e.role]}</small></div>}/></Card></>}
+    {role==='manager'&&<><OrganizationChart {...{w,run}}/><Records w={w} type="budget" title="Presupuestos" actions={e=><small>Ejecutado: {money(-list(w,'entry').filter(m=>m.budget===e.id).reduce((sum,m)=>sum+m.amount,0))}</small>}/><Card title="Documentos y contratos" icon={ClipboardList}><Form label="Registrar documento" onSubmit={d=>run('document',d)}><Field name="name" label="Documento"/></Form><Rows data={list(w,'document')} render={e=><b>{e.name}</b>}/></Card><Records w={w} type="entry" title="Ingresos y egresos"/><Card title="Auditoría operativa" icon={Activity}><Rows data={w.events.slice(0,20)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {roles[e.role]}</small></div>}/></Card></>}
     {role==='events'&&<><Card title="Salón principal" icon={Flag}><img className="venue-photo" src={import.meta.env.BASE_URL+'media/salon.webp'} alt="Salón de eventos, imagen referencial"/><p className="empty">Imagen referencial · consulta la capacidad y la agenda al programar.</p></Card><Records w={w} type="event" title="Salones y eventos" actions={e=>e.state!=='Cerrado'&&<button className="outline" onClick={()=>run('eventClose',{id:e.id})}>Cerrar evento</button>}/><DepartmentTasks w={w} run={run} department="Eventos"/></>}
     {role==='purchase'&&<><Records w={w} type="purchase" title="Órdenes y recepción" actions={e=>e.received<e.qty&&<Form label="Recibir" onSubmit={d=>run('receive',{id:e.id,qty:d.qty})}><Field name="qty" label="Unidades" type="number" min={1} defaultValue={e.qty-e.received}/></Form>}/><Records w={w} type="stock" title="Existencias"/><Records w={w} type="supplier" title="Proveedores"/><Records w={w} type="movement" title="Movimientos"/><DepartmentTasks w={w} run={run} department="Compras"/></>}
   </div>;
 }
-function Invite({w,run}) {
-  return <Card title="Invitaciones" icon={Users}><Form label="Emitir invitación" onSubmit={d=>run('invite',d)}><Field name="name" label="Nombre del invitado"/></Form><Rows data={list(w,'invite')} render={e=><><div className="row-main"><b>{e.name}</b><small>Código {e.code}</small></div><Tag>{e.state}</Tag></>}/></Card>;
+function Invite({w,run,personal=false}) {
+  const memberId=useContext(MemberContext);
+  return <Card title="Invitaciones" icon={Users}><Form label="Emitir invitación" onSubmit={d=>run('invite',d)}><Field name="name" label="Nombre del invitado"/></Form><Rows data={list(w,'invite').filter(e=>!personal||(e.member??'m1')===memberId)} render={e=><><div className="row-main"><b>{e.name}</b><small>Código {e.code}</small></div><Tag>{e.state}</Tag></>}/></Card>;
 }
 const intros={ops:'Supervisa instalaciones, servicios y actividad del club desde un mismo entorno.',member:'Reserva, consulta tus servicios y organiza tu próxima visita.',manager:'Supervisión institucional, trazabilidad y decisiones operativas.',membership:'Familias, beneficios, convenios e invitados.',finance:'Movimientos, cuentas, recibos y cierres simulados.',hr:'Turnos y coordinación del personal del club.',food:'Carta, recetas y existencias por establecimiento.',waiter:'Mesas, comandas y entrega de pedidos.',kitchen:'Preparación por estación y seguimiento de comandas.',pos:'Liquidación de cuentas y cierre de caja.',purchase:'Abastecimiento, recepción y movimientos de bodega.',sports:'La agenda de instalaciones, clases y torneos.',events:'Coordina salones, catering y equipos del club.',cleaning:'Tareas, desinfección e inspección por instalación.',maintenance:'Activos, órdenes de trabajo y disponibilidad.',security:'Accesos, cámaras y observaciones del recinto.'};
 const tour=[
@@ -285,12 +393,15 @@ const tour=[
   ['security','Valida la entrada y la salida. Registra una observación y localízala en el gemelo.']
 ];
 function App(){
-  const [w,setW]=useState(null),[role,setRole]=useState('ops'),[selected,select]=useState(''),[toast,setToast]=useState(''),[memberTab,setMemberTab]=useState('reservas'),[opsTab,setOpsTab]=useState('recinto'),[guide,setGuide]=useState(-1),[busy,setBusy]=useState(false),[dialog,setDialog]=useState(''),[menu,setMenu]=useState(false),[entityStack,setEntityStack]=useState([]);
-  const showEntity=id=>{if(canInspect(w?.entities[id],role))setEntityStack(stack=>stack.at(-1)===id?stack:[...stack,id]);};
+  const [w,setW]=useState(null),[role,setRole]=useState('ops'),[selected,select]=useState(''),[toast,setToast]=useState(''),[memberTab,setMemberTab]=useState('agenda'),[opsTab,setOpsTab]=useState('recinto'),[guide,setGuide]=useState(-1),[busy,setBusy]=useState(false),[dialog,setDialog]=useState(''),[menu,setMenu]=useState(false),[entityStack,setEntityStack]=useState([]);
+  const [memberId,setMemberId]=useState('m1');
+  const [tableSession,setTableSession]=useState(null);
+  const [meal,setMeal]=useState(null);
+  const showEntity=id=>{if(!tableContext&&canInspect(w?.entities[id],role,memberId))setEntityStack(stack=>stack.at(-1)===id?stack:[...stack,id]);};
   const [tableContext,setTableContext]=useState(null);
   const changeRole=(r,id='')=>{
     if(location.hash.startsWith('#mesa/'))history.replaceState(null,'',location.pathname+location.search);
-    setTableContext(null);setRole(r);select(id);setOpsTab('recinto');if(r==='member')setMemberTab('reservas');window.scrollTo(0,0);};
+    setMeal(null);setTableContext(null);setRole(r);select(id);setOpsTab('recinto');if(r==='member')setMemberTab('agenda');window.scrollTo(0,0);};
   useEffect(()=>{
     const sync=()=>read().then(setW).catch(e=>setToast(e.message));
     sync();changes.addEventListener('message',sync);
@@ -302,7 +413,10 @@ function App(){
     function followTable(){
       const table=tableFromLocation(w);
       if(!table)return;
-      setTableContext(table);setRole('member');setMemberTab('carta');
+      const storageKey='ctgc-table-session:'+table.id;
+      const session=sessionStorage.getItem(storageKey)||crypto.randomUUID();
+      sessionStorage.setItem(storageKey,session);
+      setTableSession(session);setTableContext(table);setRole('member');setMemberTab('carta');
     }
     followTable();
     window.addEventListener('hashchange',followTable);
@@ -313,7 +427,8 @@ function App(){
     if(busy)return false;
     setBusy(true);
     try{
-      const next=await write(role,action,data);
+      const context=tableContext?{tableId:tableContext.id,tableSession}:{memberId};
+      const next=await write(role,action,data,context);
       setW(next);if(!quiet)setToast(names[action]||'Operación guardada');return true;
     }catch(e){setToast(e.message);return false;}finally{setBusy(false);}
   }
@@ -324,35 +439,45 @@ function App(){
       if(tour[i][2])setMemberTab(tour[i][2]);
     }
   }
+  const navigation=tableContext?[]:profileNavigation[role];
+  const navigate=target=>{
+    if(role==='member'){setMeal(null);setMemberTab(target);window.scrollTo(0,0);return;}
+    if(role==='ops'){setOpsTab(target);window.scrollTo(0,0);return;}
+    const section=Array.from(document.querySelectorAll('[data-section]')).find(node=>node.dataset.section===target);
+    section?.scrollIntoView({block:'start'});
+  };
+  const navItems=className=>navigation.map(([label,Icon,target])=>{
+    const active=role==='ops'?opsTab===target:role==='member'?memberTab===target:false;
+    return <button className={className+(active?' active':'')} aria-current={active?'location':undefined}
+      onClick={()=>navigate(target)} key={target}><Icon size={18}/>{label}</button>;
+  });
   if(!w)return <p role="status">{toast||'Abriendo Entity Intelligent Club…'}</p>;
-  return <EntityContext.Provider value={showEntity}><div className="app">
+  return <EntityContext.Provider value={showEntity}><MemberContext.Provider value={memberId}><div className="app">
     <header className="topbar"><div className="brand"><span className="logo"><Command size={25}/></span><div><b>Entity <span>Intelligent Club</span></b><small>CUENCA TENIS & GOLF CLUB</small></div></div>
-    <div className="top-actions"><button className="outline presentation" onClick={()=>step(guide<0?0:-1)}><Play size={14}/> Presentación</button><button className="app-launch-button" aria-haspopup="dialog" aria-expanded={menu} onClick={()=>setMenu(true)}><LayoutGrid size={17}/> Aplicaciones</button><button className="icon bell" aria-label="Actividad" onClick={()=>setDialog('activity')}><Bell size={18}/></button></div></header>
-    <aside className="sidebar"><span className="nav-label">ESPACIO DE TRABAJO</span>{shortcuts.map(([id,label,Icon])=><button className={role===id?'nav active':'nav'} onClick={()=>changeRole(id)} key={id}><Icon size={17}/>{label}</button>)}<div className="sidebar-bottom"><button className="nav" onClick={()=>setDialog('about')}><CircleHelp size={17}/> Acerca de la demo</button><small>POWERED BY ENTITY OS</small></div></aside>
-    <main>
+    <div className="top-actions"><button className="outline presentation" aria-label="Presentación" onClick={()=>step(guide<0?0:-1)}><Play size={14}/> <span>Presentación</span></button><button className="app-launch-button" aria-haspopup="dialog" aria-expanded={menu} onClick={()=>setMenu(true)}><LayoutGrid size={17}/> Aplicaciones</button><button className="icon bell" aria-label="Actividad" onClick={()=>setDialog('activity')}><Bell size={18}/></button></div></header>
+    {!tableContext&&<aside className="sidebar"><span className="nav-label">{role==='member'?'MI CLUB':familyFor(role)?.name.toUpperCase()}</span><nav aria-label="Navegación de la aplicación">{navItems('nav')}</nav><div className="sidebar-bottom"><button className="nav" onClick={()=>setDialog('about')}><CircleHelp size={17}/> Acerca de la demo</button><small>POWERED BY ENTITY OS</small></div></aside>}
+    <main className={tableContext?'table-workspace':undefined}>
       <div className="breadcrumb">CTGC <ChevronRight size={13}/> {role==='ops'?'Operaciones':roles[role]}</div>
-      <div className="page-heading"><div><h1>{role==='ops'?'Club Operations Center':roles[role]}</h1><p>{intros[role]}</p></div><span className="demo"><i/> Entorno de demostración</span></div>
+      <div className="page-heading"><div><h1>{role==='ops'?'Club Operations Center':tableContext?'Carta de mesa':role==='member'?'Mi Club':roles[role]}</h1><p>{intros[role]}</p></div><span className="demo"><i/> Demo local</span></div>
       {guide>=0&&<div className="guide"><Play size={17}/><span><b>{guide+1} / {tour.length}</b> {tour[guide][1]}</span><button className="outline" onClick={()=>step(guide+1<tour.length?guide+1:-1)}>{guide+1<tour.length?'Continuar':'Finalizar'}</button><button className="icon" aria-label="Cerrar presentación" onClick={()=>step(-1)}><X size={16}/></button></div>}
       {role==='ops'&&<><nav className="tabs">{[['recinto','Vista del recinto'],['tareas','Tareas e incidencias']].map(([id,label])=><button key={id} className={opsTab===id?'selected':''} onClick={()=>setOpsTab(id)}>{label}</button>)}</nav>{opsTab==='recinto'?<Global {...{w,role,select,selected,run}} go={changeRole}/>:<TaskBoard {...{w,role,run}}/>}</>}
-      {role==='member'&&<><div className="member-banner" style={{backgroundImage:'linear-gradient(90deg,#111a13e8,#111a1322),url('+import.meta.env.BASE_URL+'media/tennis.webp)'}}><div><small>CUENCA TENIS & GOLF CLUB</small><h2>Bienvenida, Isabel</h2><p>Consulta tus reservas y servicios del club.</p></div><small>Imagen referencial</small></div><nav className="tabs">{[['reservas','Reservas deportivas'],['social','Espacios sociales'],['carta','Gastronomía'],['familia','Carnet y familia'],['eventos','Eventos'],['3d','Recinto en 3D']].map(([id,label])=><button className={memberTab===id?'selected':''} key={id} onClick={()=>setMemberTab(id)}>{label}</button>)}</nav>{memberTab==='reservas'&&<><Booking key="sports" {...{w,run}}/><SportsActivities {...{w,role,run}}/></>}{memberTab==='social'&&<Booking key="social" {...{w,run}} area="social"/>}{memberTab==='carta'&&<Food key={tableContext?.id||role} {...{w,role,run,tableContext}}/>}{memberTab==='familia'&&<div className="work-grid"><Records w={w} type="member" title="Carnet digital" filter={e=>e.id==='m1'}/><Invite {...{w,run}}/><Records w={w} type="agreement" title="Convenios"/></div>}{memberTab==='eventos'&&<Records w={w} type="event" title="Eventos del club"/>}{memberTab==='3d'&&<Global {...{w,role,select,selected,run}} go={changeRole} spatialOnly/>}</>}
-      {role==='sports'&&<><Booking {...{w,run}}/><SportsActivities {...{w,role,run}}/></>}
+      {role==='member'&&tableContext&&<Food key={tableContext.id} {...{w,role,run,tableContext,tableSession}}/>}
+      {role==='member'&&!tableContext&&<><div className="member-banner" style={{backgroundImage:'linear-gradient(90deg,#111a13e8,#111a1322),url('+import.meta.env.BASE_URL+'media/tennis.webp)'}}><div><small>CUENCA TENIS & GOLF CLUB</small><h2>{w.entities[memberId]?.name??'Socio'}</h2><p>Consulta tus reservas y servicios del club.</p></div><label className="field">Perfil del escenario<select aria-label="Perfil de socio de demostración" value={memberId} onChange={e=>{setMemberId(e.target.value);setMeal(null);setEntityStack([]);}}>{opts(list(w,'member')).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label></div><nav className="tabs">{[['agenda','Agenda'],['reservas','Reservas deportivas'],['social','Espacios sociales'],['carta','Gastronomía'],['familia','Carnet y familia'],['eventos','Eventos'],['3d','Recinto en 3D']].map(([id,label])=><button className={memberTab===id?'selected':''} key={id} onClick={()=>{setMeal(null);setMemberTab(id);}}>{label}</button>)}</nav>{memberTab==='agenda'&&<FamilyAgenda {...{w,run}} onDining={e=>{setMeal(e);setMemberTab('carta');}}/>}{memberTab==='reservas'&&<><Booking key={'sports-'+memberId} {...{w,run}} personal/><SportsActivities {...{w,role,run}}/></>}{memberTab==='social'&&<Booking key={'social-'+memberId} {...{w,run}} area="social" personal/>}{memberTab==='carta'&&<Food key={meal?.id||memberId} {...{w,role,run}} dining={meal}/>}{memberTab==='familia'&&<div className="work-grid"><Records w={w} type="member" title="Carnet digital" filter={e=>participantsFor(w,memberId).some(person=>person.id===e.id)}/><Invite {...{w,run}} personal/><Records w={w} type="agreement" title="Convenios"/></div>}{memberTab==='eventos'&&<><WeddingDesk {...{w,role,run}}/><Records w={w} type="event" title="Eventos del club"/></>}{memberTab==='3d'&&<Global {...{w,role,select,selected,run}} go={changeRole} spatialOnly/>}</>}
+      {role==='sports'&&<><Booking {...{w,run}}/><SportsActivities {...{w,role,run}}/><Records w={w} type="tee" title="Salidas de golf"/></>}
       {['food','waiter','kitchen','pos'].includes(role)&&<Food key={role} {...{w,role,run}}/>}
       {role==='security'&&<Security {...{w,run,selected,select}} go={changeRole}/>}
-      {['manager','membership','finance','hr','purchase','events','cleaning','maintenance'].includes(role)&&<Management {...{w,role,run}}/>}{role==='events'&&<Booking {...{w,run}} area="social"/>}
+      {['manager','membership','finance','hr','purchase','events','cleaning','maintenance'].includes(role)&&<Management {...{w,role,run}}/>}{role==='events'&&<><WeddingDesk {...{w,role,run}}/><Booking {...{w,run}} area="social"/></>}
       <footer>Entity Intelligent Club <span>Modelo referencial · datos simulados</span></footer>
     </main>
-    <nav className="mobile-dock" aria-label="Menú principal">
-      <button onClick={()=>changeRole('ops')} aria-current={role==='ops'?'page':undefined}><Home size={21}/>Inicio</button>
+    {!tableContext&&<nav className="mobile-dock" aria-label="Menú de la aplicación" style={{'--dock-columns':navigation.length+1}}>
+      {navItems('dock-section')}
       <button className="dock-launcher" aria-haspopup="dialog" aria-expanded={menu} onClick={()=>setMenu(true)}><LayoutGrid size={21}/>Aplicaciones</button>
-      <button onClick={()=>step(guide<0?0:-1)} aria-pressed={guide>=0}><Play size={21}/>Presentación</button>
-      <button onClick={()=>setDialog('activity')}><Bell size={21}/>Actividad</button>
-      <button onClick={()=>setDialog('about')}><CircleHelp size={21}/>Ayuda</button>
-    </nav>
-    {entityStack.length>0&&<EntityDetails w={w} role={role} stack={entityStack} onOpen={showEntity} onBack={()=>setEntityStack(s=>s.slice(0,-1))} onClose={()=>setEntityStack([])} onMap={id=>{setEntityStack([]);changeRole('ops',id);}}/>}
+    </nav>}
+    {entityStack.length>0&&<EntityDetails w={w} role={role} memberId={memberId} stack={entityStack} onOpen={showEntity} onBack={()=>setEntityStack(s=>s.slice(0,-1))} onClose={()=>setEntityStack([])} onMap={id=>{setEntityStack([]);changeRole('ops',id);}}/>}
     {menu&&<AppMenu role={role} onClose={()=>setMenu(false)} onChoose={id=>{changeRole(id);setMenu(false);}}/>}
     {toast&&<div role="status"  className="toast">{toast}</div>}
     {dialog&&<div className="overlay" onClick={()=>setDialog('')}><section className="card dialog" role="dialog" aria-modal="true" aria-label={dialog==='about'?'Acerca de la demo':'Actividad'} onClick={e=>e.stopPropagation()}><header className="card-head"><h2>{dialog==='about'?'Acerca de la demo':'Actividad del Modelo del Mundo'}</h2><button className="icon" aria-label="Cerrar" onClick={()=>setDialog('')}><X size={18}/></button></header>
-    {dialog==='about'?<div className="site-info"><p>El escenario se guarda en este navegador y se sincroniza entre pestañas. La geometría y los datos del complejo son referenciales.</p><button className="outline" onClick={()=>setDialog('reset')}>Restaurar escenario</button></div>:dialog==='reset'?<div className="site-info"><p>Se borrarán los cambios realizados en esta demostración.</p><button className="primary" onClick={()=>reset().then(v=>{setW(v);changeRole('ops');setDialog('');})}>Restaurar datos iniciales</button></div>:<Rows data={w.events.filter(e=>role!=='member'||e.role==='member').slice(0,12)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {dates.format(new Date(e.at))}</small></div>}/>}</section></div>}
-  </div></EntityContext.Provider>;
+    {dialog==='about'?<div className="site-info"><p>El escenario se guarda en este navegador y se sincroniza entre pestañas. La geometría y los datos del complejo son referenciales.</p><button className="outline" onClick={()=>setDialog('reset')}>Restaurar escenario</button></div>:dialog==='reset'?<div className="site-info"><p>Se borrarán los cambios realizados en esta demostración.</p><button className="primary" onClick={()=>reset().then(v=>{setW(v);changeRole('ops');setDialog('');})}>Restaurar datos iniciales</button></div>:<Rows data={w.events.filter(e=>role!=='member'||(e.role==='member'&&(e.actor??'m1')===memberId)).slice(0,12)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {dates.format(new Date(e.at))}</small></div>}/>}</section></div>}
+  </div></MemberContext.Provider></EntityContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

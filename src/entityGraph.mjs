@@ -1,33 +1,33 @@
 import { list } from './world.mjs';
 
 export const entityTypes = {
-  site:'Instalación', camera:'Cámara', sensor:'Sensor', asset:'Activo',
-  task:'Tarea', observation:'Observación', access:'Registro de acceso', invite:'Invitación',
-  reservation:'Reserva', event:'Evento', table:'Mesa', dish:'Plato', order:'Pedido',
+  organization:'Organización', site:'Instalación', camera:'Cámara', sensor:'Sensor', asset:'Activo',
+  task:'Tarea', observation:'Observación', notice:'Aviso', access:'Registro de acceso', invite:'Invitación',
+  reservation:'Reserva', event:'Evento', eventRequest:'Solicitud de evento', table:'Mesa', dish:'Plato', order:'Pedido',
   service:'Solicitud de servicio', stock:'Insumo', movement:'Movimiento de inventario',
   entry:'Movimiento contable', receipt:'Recibo', close:'Cierre', budget:'Presupuesto',
-  member:'Socio', staff:'Empleado', supplier:'Proveedor', purchase:'Orden de compra',
+  member:'Socio', family:'Familia', tee:'Salida de golf', teeInvite:'Invitación de golf', dining:'Reserva gastronómica', staff:'Empleado', supplier:'Proveedor', purchase:'Orden de compra',
   document:'Documento', academy:'Academia', agreement:'Convenio', session:'Actividad deportiva', enrollment:'Inscripción', review:'Reseña'
 };
 
 const fields = {
-  site:'Instalación', source:'Origen', assignee:'Responsable', observation:'Observación',
+  site:'Instalación', parent:'Unidad superior', unit:'Unidad operativa', familyId:'Familia', bookedBy:'Solicitante', tee:'Salida de golf', dining:'Reserva gastronómica', source:'Origen', assignee:'Responsable', observation:'Observación', task:'Intervención', request:'Solicitud de evento',
   invite:'Invitación', event:'Evento', session:'Actividad deportiva', table:'Mesa', order:'Pedido',
-  member:'Socio', staff:'Empleado', stock:'Insumo', supplier:'Proveedor', budget:'Presupuesto',
+  member:'Socio', family:'Familia', tee:'Salida de golf', teeInvite:'Invitación de golf', dining:'Reserva gastronómica', staff:'Empleado', stock:'Insumo', supplier:'Proveedor', budget:'Presupuesto',
   closed:'Cierre contable', settled:'Liquidación', dish:'Plato de catering', asset:'Activo', purchase:'Orden de compra'
 };
 
-export function canInspect(entity,role) {
+export function canInspect(entity,role,memberId='m1') {
   if(!entity)return false;
   if(role!=='member')return true;
-  if(['site','dish','academy','event','agreement','reservation','invite','session','enrollment','review'].includes(entity.type))return true;
-  if(entity.type==='member')return entity.id==='m1';
-  return entity.type==='order'&&entity.member==='m1';
+  if(['site','dish','academy','event','agreement','session'].includes(entity.type))return true;
+  if(entity.type==='member')return entity.id===memberId;
+  return ['order','reservation','invite','enrollment','review','tee','teeInvite','dining','notice','eventRequest'].includes(entity.type)&&(entity.member===memberId||entity.bookedBy===memberId);
 }
 
-export function relations(world,id,role) {
+export function relations(world,id,role,memberId) {
   const selected=world.entities[id];
-  if(!canInspect(selected,role))return [];
+  if(!canInspect(selected,role,memberId))return [];
   const edges=[];
   const targets=(entity)=>{
     const links=Object.entries(fields).map(([field,label])=>[entity[field],label]);
@@ -38,7 +38,7 @@ export function relations(world,id,role) {
   const seen=new Set();
   const add=(other,via)=>{
     const entity=world.entities[other];
-    if(other===id||seen.has(other)||!canInspect(entity,role))return;
+    if(other===id||seen.has(other)||!canInspect(entity,role,memberId))return;
     seen.add(other);
     edges.push({entity,via});
   };

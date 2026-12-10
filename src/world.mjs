@@ -1,3 +1,4 @@
+import {addOrganizationSeed} from './organization.mjs';
 import sites from './sites.json' with { type: 'json' };
 
 export const roles = {
@@ -9,10 +10,25 @@ export const roles = {
 
 export const money = cents => new Intl.NumberFormat('es-EC', {style:'currency',currency:'USD'}).format(cents/100);
 const item = (id,type,name,props={}) => ({id,type,name,...props});
+export const scenarioParticipants = [
+  item('family-ortega','family','Familia Ortega',{member:'m1'}),
+  item('m2','member','Camila Ortega',{family:'Familia Ortega',familyId:'family-ortega',state:'Activa',balance:0}),
+  item('m-juan','member','Juan Salazar',{state:'Activa',balance:0}),
+  item('m-pedro','member','Pedro Vélez',{state:'Activa',balance:0})
+];
+
+export function participantsFor(w,memberId){
+  const person=w.entities[memberId];
+  const family=w.entities[person?.familyId];
+  return list(w,'member').filter(other=>other.id===memberId||
+    (family&&family.member===memberId&&other.familyId===family.id));
+}
+
 export function seed() {
   const initial = [
+    ...scenarioParticipants,
     ...sites.map(([id,name,category])=>item(id,'site',name,{category,capacity:id==='salon'?120:id==='parking'?80:category==='Golf'?36:category==='Bienestar'?24:12,provenance:'Referencial'})),
-    item('m1','member','Isabel Ortega',{family:'Familia Ortega',state:'Activa',balance:0}),
+    item('m1','member','Isabel Ortega',{family:'Familia Ortega',familyId:'family-ortega',state:'Activa',balance:0}),
     item('e1','staff','Lucía Mora',{department:'Operaciones',shift:'08:00 – 16:00',state:'Programado'}),
     item('e2','staff','Mateo Arias',{department:'Gastronomía',shift:'10:00 – 18:00',state:'Programado'}),
     item('beef','stock','Lomo de res',{qty:12,unit:'porciones'}),item('potato','stock','Papas andinas',{qty:22,unit:'porciones'}),
@@ -20,7 +36,7 @@ export function seed() {
     item('steak','dish','Lomo del Hoyo 19',{site:'hoyo',station:'Parrilla',price:1890,recipe:{beef:1,potato:1}}),
     item('fruits','dish','Ensalada de frutas',{site:'snack',station:'Fríos',price:650,recipe:{fruit:1}}),
     item('fruits2','dish','Ensalada de frutas',{site:'hoyo',station:'Fríos',price:650,recipe:{fruit:1}}),
-    item('mesa','table','Mesa 04',{site:'hoyo',state:'Libre'}),item('mesa2','table','Mesa 02',{site:'snack',state:'Libre'}),
+    item('mesa','table','Mesa 04',{site:'hoyo',state:'Libre',capacity:4}),item('mesa2','table','Mesa 02',{site:'snack',state:'Libre',capacity:4}),
     item('asset1','asset','Bomba de recirculación',{site:'piscina',state:'Operativo',category:'Hidráulica'}),
     item('asset2','asset','Aspersor sector norte',{site:'golf',state:'Operativo',category:'Riego'}),
     item('horse1','asset','Alazán',{site:'establos',state:'Operativo',category:'Hípica'}),
@@ -41,7 +57,9 @@ export function seed() {
     item('task1','task','Inspección de superficie',{site:'tenis',state:'Pendiente',department:'Mantenimiento',blocking:false}),
     item('task2','task','Preparar salón',{site:'salon',state:'Pendiente',department:'Limpieza',blocking:false})
   ];
-  return {revision:0,entities:Object.fromEntries(initial.map(e=>[e.id,e])),events:[
+  const entities=Object.fromEntries(initial.map(e=>[e.id,e]));
+  addOrganizationSeed(entities);
+  return {revision:0,entities,events:[
     {id:'seed-turn',subject:'e1',name:'Turno de Operaciones programado',action:'staff',role:'hr',at:'2026-12-10T14:00:00Z',revision:0},
     {id:'seed-court',subject:'r0',name:'Práctica de academia · Racquet',action:'reserve',role:'sports',at:'2026-12-10T13:30:00Z',revision:0}
   ],operations:{}};
@@ -52,19 +70,19 @@ export const isSport = site => ['Deportes','Golf','Hípica','Bienestar'].include
 export const memberCard = id => 'CTGC-'+String(id).toUpperCase();
 export const blocked = (w,id) => list(w,'task').some(t=>t.site===id&&t.blocking&&t.state!=='Cerrada');
 export const stockAvailable = (w,id) => w.entities[id].qty - list(w,'order')
-  .filter(o=>o.state==='En cocina').flatMap(o=>o.lines)
+  .filter(o=>['En cocina','Programado'].includes(o.state)).flatMap(o=>o.lines)
   .reduce((n,l)=>n+(l.state==='Pendiente'?(l.recipe[id]||0)*l.qty:0),0);
 export const dishAvailable = (w,d) => !d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,id)>=qty);
 const gates = {
-  reserve:['member','sports','events'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'],
+  reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'],
   invite:['member','membership'], access:['security'], order:['member','waiter'], table:['waiter'],
-  modify:['waiter'], service:['member'], serve:['waiter'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
+  modify:['waiter'], service:['member'], serve:['waiter'], releaseOrder:['kitchen'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
   purchase:['purchase'], receive:['purchase'], task:['maintenance','ops','cleaning'],
-  advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'],
-  staff:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
+  advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'], weddingRequest:['member'], quoteWedding:['events'], acceptWedding:['member'],
+  staff:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], newUnit:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
 };
 const check=(ok,message)=>{if(!ok)throw Error(message)};
-export function apply(world, role, action, data={}, key=crypto.randomUUID(), now=new Date().toISOString()) {
+export function apply(world, role, action, data={}, key=crypto.randomUUID(), now=new Date().toISOString(), context={memberId:'m1'}) {
   check(gates[action]?.includes(role),'Esta capacidad no está autorizada para el perfil.');
   if (Object.hasOwn(world.operations,key)) return world;
   const w=structuredClone(world);
@@ -78,25 +96,130 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   };
   const text=(v)=>{const out=String(v??'').trim();check(out.length>0&&out.length<=120,'Ingresa un texto de hasta 120 caracteres.');return out};
   const qty=(v,max=10000)=>{const n=Number(v);check(Number.isInteger(n)&&n>0&&n<=max,'Cantidad fuera de rango.');return n};
-  const booking=(ignore)=>{
-    const site=get(data.site,'site');
+  const booking=(ignore,input=data)=>{
+    const site=get(input.site,'site');
     check(role==='events'?isSocial(site):role==='sports'?isSport(site):isSport(site)||isSocial(site),'Este espacio no está disponible para el perfil.');
-    const start=new Date(data.start).valueOf(), end=start+qty(data.duration,720)*60000;
+    const start=new Date(input.start).valueOf(), end=start+qty(input.duration,720)*60000;
     check(Number.isFinite(start),'Selecciona una fecha y hora.');
     check(!blocked(w,site.id),'Instalación bloqueada.');
-    check(!data.guests||qty(data.guests,500)<=site.capacity,'El grupo supera el aforo referencial de la instalación.');
+    check(!input.guests||qty(input.guests,500)<=site.capacity,'El grupo supera el aforo referencial de la instalación.');
     check(!list(w,'reservation').some(r=>r.id!==ignore&&r.site===site.id&&r.state!=='Cancelada'&&r.start<end&&start<r.end),'Existe una reserva incompatible.');
-    return {site:site.id,start,end,state:'Confirmada',guests:data.guests?qty(data.guests,500):1};
+    return {site:site.id,start,end,state:'Confirmada',guests:input.guests?qty(input.guests,500):1};
+  };
+  const memberId=context.memberId;
+  const allowedPeople=role==='member'?participantsFor(w,memberId).map(e=>e.id):[];
+  const guestAtTable=role==='member'&&context.tableId;
+  if(guestAtTable)check(['order','service','requestBill','tablePay','review','previewDish'].includes(action),'Esta acción requiere un perfil de socio.');
+  const ownedOrder=order=>guestAtTable
+    ?order.table===context.tableId&&order.tableSession===context.tableSession
+    :order.member===memberId;
+  const participant=()=>{
+    const id=data.participant||memberId;
+    check(allowedPeople.includes(id),'Participante fuera del ámbito familiar.');
+    return id;
+  };
+  const flagBookings=(site,task)=>{
+    for(const booking of ['reservation','tee','dining'].flatMap(type=>list(w,type))){
+      if(booking.site!==site||booking.state!=='Confirmada'||booking.end<=Date.parse(now)||booking.event===task.event&&task.event)continue;
+      booking.state='Afectada';
+      if(booking.member)add('notice','Reserva afectada por una intervención',{member:booking.member,site,task:task.id,source:booking.id,state:'Aviso'},booking.id);
+    }
+  };
+  const restoreBookings=(site)=>{
+    if(blocked(w,site))return;
+    for(const booking of ['reservation','tee','dining'].flatMap(type=>list(w,type))){
+      if(booking.site!==site||booking.state!=='Afectada')continue;
+      booking.state='Confirmada';
+      if(booking.member)add('notice','Disponibilidad restablecida',{member:booking.member,site,source:booking.id,state:'Aviso'},booking.id);
+    }
+  };
+  const memberConflict=(person,start,end,ignore)=>{
+    const records=['reservation','dining','tee'].flatMap(type=>list(w,type));
+    const active=e=>e.id!==ignore&&e.state!=='Cancelada'&&e.start<end&&start<e.end;
+    if(records.some(e=>e.member===person&&active(e)))return true;
+    return list(w,'enrollment').filter(e=>e.member===person).some(e=>active(w.entities[e.session]))||
+      list(w,'teeInvite').filter(e=>e.member===person&&e.state==='Aceptada').some(e=>active(w.entities[e.tee]));
   };
   let subject;
-  if(action==='reserve') subject=add('reservation',data.label||'Reserva de socio',booking());
+  if(action==='reserve'){
+    const time=booking();
+    const person=role==='member'?participant():undefined;
+    check(!person||!memberConflict(person,time.start,time.end),'Ese participante tiene otra actividad en el mismo horario.');
+    subject=add('reservation',data.label||'Reserva de socio',{...time,member:person,bookedBy:person?memberId:undefined});
+  }
+  if(action==='tee'){
+    const start=Date.parse(data.start);
+    check(Number.isFinite(start)&&new Date(start).getUTCMinutes()%10===0,'Selecciona una salida en intervalos de 10 minutos.');
+    check(!blocked(w,'golf'),'El campo de golf está bloqueado.');
+    const invited=[...new Set(data.invited??[])];
+    const group=[memberId,...invited];
+    check(group.length<=4&&new Set(group).size===group.length,'Selecciona hasta tres socios distintos.');
+    for(const id of group)get(id,'member');
+    const sessions=list(w,'tee').filter(e=>e.state==='Confirmada'&&e.start===start);
+    check(sessions.reduce((used,e)=>used+e.guests,0)+group.length<=4,'No hay cupos suficientes para esa salida.');
+    check(!sessions.some(e=>e.member===memberId||list(w,'teeInvite').some(i=>i.tee===e.id&&i.member===memberId&&i.state==='Aceptada')),'Ya tienes una salida en ese horario.');
+    check(!memberConflict(memberId,start,start+600000),'Ya tienes otra actividad en ese horario.');
+    subject=add('tee','Salida de golf',{site:'golf',start,end:start+600000,guests:group.length,member:memberId,state:'Confirmada'});
+    for(const id of invited)add('teeInvite','Invitación a golf',{tee:subject.id,site:'golf',member:id,bookedBy:memberId,state:'Pendiente',start},id);
+  }
+  if(action==='teeReply'){
+    subject=get(data.id,'teeInvite');
+    check(subject.member===memberId&&subject.state==='Pendiente','Invitación no disponible.');
+    const tee=get(subject.tee,'tee');
+    check(tee.state==='Confirmada','La salida se canceló.');
+    check(['Aceptada','Rechazada'].includes(data.state),'Respuesta inválida.');
+    if(data.state==='Aceptada')check(!list(w,'tee').some(e=>e.id!==tee.id&&e.start===tee.start&&e.state==='Confirmada'&&
+      (e.member===memberId||list(w,'teeInvite').some(i=>i.tee===e.id&&i.member===memberId&&i.state==='Aceptada'))),'Ya tienes una salida en ese horario.');
+    if(data.state==='Aceptada')check(!memberConflict(memberId,tee.start,tee.end),'Ya tienes otra actividad en ese horario.');
+    if(data.state==='Rechazada')tee.guests--;
+    subject.state=data.state;
+  }
+  if(action==='dining'){
+    const site=get(data.site,'site');
+    const start=Date.parse(data.start);
+    const guests=qty(data.guests,30);
+    const end=start+qty(data.duration,240)*60000;
+    check(Number.isFinite(start),'Selecciona una hora de servicio.');
+    check(!blocked(w,site.id),'El establecimiento está bloqueado.');
+    const tables=list(w,'table').filter(t=>t.site===site.id&&(t.capacity??4)>=guests);
+    const table=tables.find(t=>!list(w,'dining').some(r=>r.table===t.id&&r.state!=='Cancelada'&&r.start<end&&start<r.end));
+    check(table,'No hay mesa disponible para ese grupo y horario.');
+    check(!memberConflict(memberId,start,end),'Ya tienes otra actividad en ese horario.');
+    subject=add('dining','Reserva de mesa',{site:site.id,table:table.id,member:memberId,start,end,guests,state:'Confirmada'});
+  }
+  if(action==='cancelAgenda'){
+    subject=w.entities[data.id];
+    check(['tee','dining'].includes(subject?.type)&&subject.member===memberId&&['Confirmada','Afectada'].includes(subject.state),'Reserva no disponible para cancelar.');
+    if(subject.type==='dining'){
+      const pending=list(w,'order').filter(o=>o.dining===subject.id&&o.state!=='Cancelado');
+      check(pending.every(o=>o.state==='Programado'),'Coordina con el restaurante antes de cancelar un pedido en preparación.');
+      for(const order of pending)order.state='Cancelado';
+    }
+    subject.state='Cancelada';
+    if(subject.type==='tee')for(const i of list(w,'teeInvite'))if(i.tee===subject.id)i.state='Cancelada';
+  }
+  if(action==='checkInDining'){
+    subject=get(data.id,'dining');
+    check((role==='waiter'||subject.member===memberId)&&subject.state==='Confirmada','Reserva no disponible para llegada.');
+    check(!blocked(w,subject.site),'El establecimiento está bloqueado.');
+    subject.state='Llegó';
+    for(const order of list(w,'order'))if(order.dining===subject.id&&order.state==='Programado'&&order.serviceAt-Date.parse(now)<=45*60000){
+      order.state='En cocina';
+      get(order.table,'table').state='Ocupada';
+    }
+  }
   if(['reschedule','cancel'].includes(action)){
     subject=get(data.id,'reservation');
     const site=get(subject.site,'site');
+    check(role!=='member'||allowedPeople.includes(subject.member??'m1'),'Reserva fuera del ámbito familiar.');
     check(!subject.event&&!subject.session,'La reserva pertenece a una actividad coordinada.');
     check(role==='events'?isSocial(site):role==='sports'?isSport(site):true,'Reserva de otra área.');
     check(subject.state!=='Cancelada','Reserva cancelada.');
-    if(action==='reschedule')Object.assign(subject,booking(subject.id),{name:data.label||subject.name});
+    if(action==='reschedule'){
+      const time=booking(subject.id);
+      check(!subject.member||!memberConflict(subject.member,time.start,time.end,subject.id),'Ese participante tiene otra actividad en el mismo horario.');
+      Object.assign(subject,time,{name:data.label||subject.name});
+    }
     else subject.state='Cancelada';
   }
   if(action==='schedule'){
@@ -112,10 +235,12 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(!blocked(w,session.site),'La instalación está bloqueada.');
     const registrations=list(w,'enrollment').filter(e=>e.session===session.id);
     check(registrations.length<session.capacity,'El cupo está completo.');
-    check(!registrations.some(e=>e.member==='m1'),'La membresía ya está inscrita.');
-    subject=add('enrollment','Inscripción · '+session.name,{session:session.id,member:'m1',site:session.site,state:'Confirmada'});
+    const attendee=participant();
+    check(!registrations.some(e=>e.member===attendee),'La membresía ya está inscrita.');
+    check(!memberConflict(attendee,session.start,session.end),'Ese participante tiene otra actividad en el mismo horario.');
+    subject=add('enrollment','Inscripción · '+session.name,{session:session.id,member:attendee,bookedBy:memberId,site:session.site,state:'Confirmada'});
   }
-  if(action==='invite') subject=add('invite',text(data.name),{state:'Invitado',code:key.slice(0,8).toUpperCase()});
+  if(action==='invite') subject=add('invite',text(data.name),{state:'Invitado',code:key.slice(0,8).toUpperCase(),member:role==='member'?memberId:undefined});
   if(action==='access'){
     const code=String(data.code??'').trim().toUpperCase();
     const invite=w.entities[data.id]??list(w,'invite').find(e=>e.code===code);
@@ -137,6 +262,11 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   }
   if(action==='order'){
     const table=get(data.table,'table');
+    if(guestAtTable)check(table.id===context.tableId&&context.tableSession,'Mesa fuera de la sesión activa.');
+    const dining=data.dining?get(data.dining,'dining'):null;
+    if(dining)check(!guestAtTable&&role==='member'&&dining.member===memberId&&dining.table===table.id&&['Confirmada','Llegó'].includes(dining.state),'La reserva de mesa no pertenece a este pedido.');
+    const serviceAt=dining?.start;
+    const scheduled=serviceAt&&dining.state!=='Llegó'&&serviceAt-Date.parse(now)>45*60000;
     const totals={};
     check(Array.isArray(data.lines)&&data.lines.length>0,'Agrega platos al pedido.');
     const lines=data.lines.map((l,index)=>{
@@ -147,8 +277,15 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       return {...d,id:String(index),dish:d.id,qty:count,state:'Pendiente',note:String(l.note||'').slice(0,120)};
     });
     check(Object.entries(totals).every(([id,n])=>stockAvailable(w,id)>=n),'Existencias insuficientes.');
-    subject=add('order','Pedido '+key.slice(0,5).toUpperCase(),{site:table.site,table:table.id,lines,state:'En cocina',at:now,total:lines.reduce((n,l)=>n+l.qty*l.price,0),member:'m1'});
-    table.state='Ocupada';
+    const customer=guestAtTable?undefined:role==='member'?memberId:data.member?get(data.member,'member').id:undefined;
+    subject=add('order','Pedido '+key.slice(0,5).toUpperCase(),{site:table.site,table:table.id,lines,state:scheduled?'Programado':'En cocina',serviceAt,dining:dining?.id,at:now,total:lines.reduce((n,l)=>n+l.qty*l.price,0),member:customer,tableSession:guestAtTable?context.tableSession:undefined});
+    if(!scheduled)table.state='Ocupada';
+  }
+  if(action==='releaseOrder'){
+    subject=get(data.id,'order');
+    check(subject.state==='Programado'&&subject.serviceAt-Date.parse(now)<=45*60000,'La preparación estará disponible 45 minutos antes del servicio.');
+    subject.state='En cocina';
+    get(subject.table,'table').state='Ocupada';
   }
   if(action==='modify'){
     subject=get(data.id,'order');const line=subject.lines.find(l=>l.id===data.line);
@@ -159,6 +296,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   }
   if(action==='service'){
     const table=get(data.table,'table');
+    if(guestAtTable)check(table.id===context.tableId&&context.tableSession,'Mesa fuera de la sesión activa.');
     subject=add('service',text(data.name),{site:table.site,table:table.id,state:'Pendiente'});
   }
   if(action==='serve'){subject=get(data.id,'service');check(subject.state==='Pendiente','Solicitud atendida.');subject.state='Atendida';}
@@ -177,13 +315,14 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     }
     if(action==='deliver'){check(subject.state==='Listo','El pedido aún no está listo.');subject.state='Entregado';}
     if(action==='pay'||action==='tablePay'){
-      if(action==='tablePay')check(subject.member==='m1'&&subject.paymentRequest==='Mercado Pago simulado'&&data.method===subject.paymentRequest,'Solicita primero el pago simulado desde la mesa.');
+      if(action==='tablePay')check(ownedOrder(subject)&&subject.paymentRequest==='Mercado Pago simulado'&&data.method===subject.paymentRequest,'Solicita primero el pago simulado desde la mesa.');
       check(!subject.event,'El catering se liquida en la contabilidad del evento.');
       check(subject.state==='Entregado','La cuenta debe estar entregada y pendiente.');
       check(['Membresía','Tarjeta simulada','Mercado Pago simulado','Efectivo'].includes(data.method),'Método inválido.');
       const discount=action==='tablePay'?0:Number(data.discount||0);
       check(Number.isInteger(discount)&&discount>=0&&discount<=10,'Descuento fuera del límite autorizado (10%).');
       const amount=Math.round(subject.total*(100-discount)/100);
+      if(data.method==='Membresía')check(subject.member,'El pedido no está asociado a una membresía.');
       if(data.method==='Membresía')get(subject.member,'member').balance+=amount;
       add('entry','Venta gastronómica',{amount,site:subject.site,method:data.method,source:subject.id,member:data.method==='Membresía'?subject.member:undefined,account:data.method==='Membresía'?'Por cobrar':'Ingresos'});
       add('receipt','Recibo '+key.slice(0,5).toUpperCase(),{amount,order:subject.id,method:data.method,parts:Number(data.parts)===2?[Math.ceil(amount/2),Math.floor(amount/2)]:[amount]});
@@ -202,7 +341,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   if(action==='task'){
     const site=get(data.site,'site');subject=add('task',text(data.name),{site:site.id,assignee:data.assignee||'e1',state:'Pendiente',department:role==='cleaning'?'Limpieza':'Mantenimiento',blocking:!!data.blocking,asset:data.asset?get(data.asset,'asset').id:undefined,procedure:data.procedure||undefined});
     check(!subject.asset||w.entities[subject.asset].site===site.id,'El activo no pertenece a la instalación seleccionada.');
-    if(subject.blocking) for(const r of list(w,'reservation'))if(r.site===site.id&&r.state==='Confirmada'&&r.end>Date.parse(now))r.state='Afectada';
+    if(subject.blocking)flagBookings(site.id,subject);
   }
   if(action==='advance'){
     subject=get(data.id,'task');
@@ -214,21 +353,19 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       if(subject.department==='Compras')check(related('purchase').every(e=>e.state==='Recibida'),'La recepción de catering todavía está pendiente.');
       if(subject.department==='Gastronomía')check(related('order').every(e=>['Entregado','Liquidado'].includes(e.state)),'Falta entregar el catering desde Meseros.');
       if(subject.department==='Recursos humanos')check(subject.assignee,'Asigna un empleado al evento.');
-      if(subject.department==='Contabilidad')check(related('entry').filter(e=>e.account==='Por pagar').every(e=>e.settled),'Hay un pago del evento pendiente.');
+      if(subject.department==='Contabilidad')check(related('entry').filter(e=>['Por pagar','Por cobrar'].includes(e.account)).every(e=>e.settled),'Hay un cobro o pago del evento pendiente.');
     }
     if(next==='En curso'&&subject.event&&subject.department==='Limpieza'){
       subject.blocking=true;
       subject.procedure='Limpieza tras evento';
-      for(const r of list(w,'reservation')){
-        if(r.site===subject.site&&r.event!==subject.event&&r.state==='Confirmada'&&r.end>Date.parse(now))r.state='Afectada';
-      }
+      flagBookings(subject.site,subject);
     }
     if(next==='Cerrada'&&subject.blocking&&subject.department==='Limpieza'){
       subject.inspection='Conforme';subject.inspectedAt=now;
     }
     subject.state=next;
     if(next==='Cerrada'&&subject.observation)get(subject.observation,'observation').state='Resuelta';
-    if(next==='Cerrada'&&!blocked(w,subject.site))for(const r of list(w,'reservation'))if(r.site===subject.site&&r.state==='Afectada')r.state='Confirmada';
+    if(next==='Cerrada')restoreBookings(subject.site);
   }
   if(action==='observe'){
     const source=w.entities[data.camera];check(['camera','sensor'].includes(source?.type),'Fuente no disponible.');
@@ -239,16 +376,46 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     subject=get(data.id,'observation');check(subject.state==='Observada','Lectura ya atendida.');
     subject.state='Confirmada';
     if(subject.name==='Fuera de servicio'&&w.entities[subject.source]?.type==='camera')get(subject.source,'camera').state='Sin señal';
-    add('task','Atender · '+subject.name,{department:'Seguridad',site:subject.site,observation:subject.id,state:'Pendiente'});
+    const department=data.department??'Seguridad';
+    check(['Seguridad','Mantenimiento','Limpieza'].includes(department),'Departamento no autorizado para recibir la alerta.');
+    const task=add('task','Atender · '+subject.name,{department,site:subject.site,observation:subject.id,state:'Pendiente',blocking:!!data.blocking&&department!=='Seguridad'});
+    if(task.blocking)flagBookings(subject.site,task);
   }
-  if(action==='event'){
-    const b=booking();
-    subject=add('event',text(data.name),{...b,guests:qty(data.guests,500),amount:qty(data.budget,10000000)*100,contract:String(data.contract||'Contrato simulado'),catering:String(data.catering||'Servicio de club')});
-    add('reservation',subject.name,{...b,event:subject.id});
+  if(action==='weddingRequest'){
+    const place=get(data.site,'site');
+    check(place.category==='Eventos','Selecciona un salón para el matrimonio.');
+    const time=booking();
+    subject=add('eventRequest',text(data.name),{...time,member:memberId,state:'Solicitada'});
+  }
+  if(action==='quoteWedding'){
+    subject=get(data.id,'eventRequest');
+    check(subject.state==='Solicitada','La solicitud ya tiene una cotización.');
+    if(data.dish)get(data.dish,'dish');
+    Object.assign(subject,{
+      state:'Cotizada',budget:qty(data.budget,10000000),catering:text(data.catering),contract:text(data.contract),
+      dish:data.dish||undefined,servings:data.dish?qty(data.servings,120):undefined
+    });
+  }
+  if(action==='event'||action==='acceptWedding'){
+    const quote=action==='acceptWedding'?get(data.id,'eventRequest'):null;
+    if(quote)check(quote.member===memberId&&quote.state==='Cotizada','Cotización no disponible para este perfil.');
+    const input=quote?{...quote,duration:(quote.end-quote.start)/60000}:data;
+    const b=booking(undefined,input);
+    subject=add('event',text(input.name),{
+      ...b,guests:qty(input.guests,500),amount:qty(input.budget,10000000)*100,
+      contract:String(input.contract||'Contrato simulado'),catering:String(input.catering||'Servicio de club'),
+      request:quote?.id,member:quote?.member
+    });
+    if(quote){
+      quote.state='Contratada';quote.event=subject.id;
+      add('entry','Cobro del contrato · '+quote.name,{amount:subject.amount,account:'Por cobrar',method:'Contrato simulado',member:quote.member,event:subject.id,site:b.site},'contract');
+      get(quote.member,'member').balance+=subject.amount;
+    }
+    add('reservation',subject.name,{...b,event:subject.id,member:quote?.member});
     add('entry','Provisión · '+subject.name,{amount:-subject.amount,account:'Por pagar',method:'Simulado',event:subject.id,site:b.site});
-    if(data.dish){
-      const dish=get(data.dish,'dish');
-      const servings=qty(data.servings,120);
+    if(input.dish){
+      const dish=get(input.dish,'dish');
+      const servings=qty(input.servings,120);
       subject.dish=dish.id;subject.servings=servings;
       for(const [id,amount] of Object.entries(dish.recipe)){
         const stock=get(id,'stock');
@@ -306,6 +473,12 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     const budget=data.budget?get(data.budget,'budget'):null;
     subject=add('entry',text(data.name),{amount:-qty(data.amount,1000000)*100,account:'Egresos',method:'Simulado',budget:budget?.id});
   }
+  if(action==='newUnit'){
+    const parent=get(data.parent,'organization');
+    const name=text(data.name);
+    check(!list(w,'organization').some(e=>e.parent===parent.id&&e.name.toLowerCase()===name.toLowerCase()),'Ya existe una unidad con ese nombre en este contexto.');
+    subject=add('organization',name,{parent:parent.id,category:parent.id==='ctgc'?'Departamento':'Unidad'});
+  }
   if(action==='budget') subject=add('budget',text(data.name),{amount:qty(data.amount,1000000)*100,state:'Aprobado'});
   if(action==='document') subject=add('document',text(data.name),{state:'Vigente'});
   if(action==='previewDish'){
@@ -318,14 +491,14 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   }
   if(action==='requestBill'){
     const order=get(data.id,'order');
-    check(order.member==='m1'&&order.state==='Entregado'&&!order.paymentRequest,'La cuenta ya fue solicitada o aún no está lista.');
-    check(['Mercado Pago simulado','Efectivo','Membresía'].includes(data.method),'Método inválido.');
+    check(ownedOrder(order)&&order.state==='Entregado'&&!order.paymentRequest,'La cuenta ya fue solicitada o aún no está lista.');
+    check(['Mercado Pago simulado','Efectivo','Membresía'].includes(data.method)&&(!guestAtTable||data.method!=='Membresía'),'Método inválido.');
     order.paymentRequest=data.method;
     subject=add('service','Solicitud de cuenta',{site:order.site,table:order.table,order:order.id,state:'Pendiente',method:data.method});
   }
   if(action==='review'){
     const order=get(data.id,'order');
-    check(order.member==='m1'&&order.state==='Liquidado'&&!list(w,'review').some(r=>r.order===order.id),'Solo se admite una reseña por pedido liquidado.');
+    check(ownedOrder(order)&&order.state==='Liquidado'&&!list(w,'review').some(r=>r.order===order.id),'Solo se admite una reseña por pedido liquidado.');
     subject=add('review','Reseña del pedido',{order:order.id,site:order.site,member:order.member,rating:qty(data.rating,5),comment:String(data.comment||'').slice(0,120)});
   }
   if(action==='menu') {subject=get(data.id,'dish');subject.price=qty(data.price,100000);}
@@ -338,6 +511,6 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   check(subject,'Operación inválida.');
   w.revision++;
   w.operations[key]=subject.id;
-  w.events.unshift({id:key,subject:subject.id,name:subject.name,action,role,at:now,revision:w.revision});
+  w.events.unshift({id:key,subject:subject.id,name:subject.name,action,role,actor:guestAtTable?context.tableId:role==='member'?memberId:undefined,at:now,revision:w.revision});
   return w;
 }

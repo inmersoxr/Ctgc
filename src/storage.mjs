@@ -1,4 +1,5 @@
-import { apply, seed } from './world.mjs';
+import {addOrganizationSeed} from './organization.mjs';
+import { apply, seed, scenarioParticipants } from './world.mjs';
 
 const database = new Promise((resolve,reject)=>{
   const request=indexedDB.open('ctgc-world',1);
@@ -17,6 +18,11 @@ async function transact(mode, update) {
     read.onsuccess=()=>{
       try {
         value=read.result??seed();
+        if(!value.entities['family-ortega']){
+          for(const person of scenarioParticipants)value.entities[person.id]??=structuredClone(person);
+          value.entities.m1.familyId='family-ortega';
+        }
+        if(!value.entities.ctgc)addOrganizationSeed(value.entities);
         if(update){
           value=update(value);
           store.put(value,'current');
@@ -29,8 +35,8 @@ async function transact(mode, update) {
   });
 }
 export const read=()=>transact('readonly');
-export async function write(role,action,data) {
-  const result=await transact('readwrite',w=>apply(w,role,action,data));
+export async function write(role,action,data,context) {
+  const result=await transact('readwrite',w=>apply(w,role,action,data,undefined,undefined,context));
   changes.postMessage(result.revision);
   return result;
 }

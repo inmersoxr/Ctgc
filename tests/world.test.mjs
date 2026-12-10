@@ -142,3 +142,81 @@ test('a class holds the venue, prevents instructor conflicts and shares enrollme
   assert.equal(w.entities['enrollment-enroll'].session,'session-lesson');
   assert.throws(()=>apply(w,'member','enroll',{id:'session-lesson'},'again',now),/inscrita/);
 });
+
+test('family agenda, independent golf responses, and one table per time window',()=>{
+  const act=(w,action,data,key,memberId='m1')=>apply(w,'member',action,data,key,now,{memberId});
+  const day='2026-12-11T';
+  let w=act(seed(),'reserve',{site:'tenis',participant:'m2',start:day+'10:00:00-05:00',duration:60},'tennis');
+  assert.equal(w.entities['reservation-tennis'].member,'m2');
+  assert.throws(()=>act(w,'reserve',{site:'racquet',participant:'m2',start:day+'10:00:00-05:00',duration:60},'overlap'),/otra actividad/);
+  assert.throws(()=>act(w,'cancel',{id:'reservation-tennis'},'cancel','m-juan'),/ámbito/);
+  w=act(w,'tee',{start:day+'11:00:00-05:00',invited:['m-juan','m-pedro']},'golf');
+  const calls=list(w,'teeInvite');
+  assert.throws(()=>act(w,'teeReply',{id:calls[0].id,state:'Aceptada'},'bad','m-pedro'),/no disponible/);
+  w=act(w,'teeReply',{id:calls[0].id,state:'Aceptada'},'yes','m-juan');
+  w=act(w,'teeReply',{id:calls[1].id,state:'Rechazada'},'no','m-pedro');
+  assert.equal(w.entities['tee-golf'].guests,2);
+  const lunch={site:'hoyo',start:day+'13:00:00-05:00',duration:90,guests:3};
+  w=act(w,'dining',lunch,'lunch');
+  assert.equal(w.entities['dining-lunch'].table,'mesa');
+  assert.throws(()=>act(w,'dining',lunch,'collision','m-juan'),/No hay mesa/);
+  w=act(w,'order',{table:'mesa',dining:'dining-lunch',lines:[{id:'steak',qty:1}]},'preorder');
+  assert.equal(w.entities['order-preorder'].state,'Programado');
+  assert.throws(()=>apply(w,'kitchen','releaseOrder',{id:'order-preorder'},'early',now),/45 minutos/);
+  w=act(w,'cancelAgenda',{id:'dining-lunch'},'release');
+  assert.equal(w.entities['order-preorder'].state,'Cancelado');
+  assert.equal(stockAvailable(w,'beef'),12);
+});
+
+test('table identity cannot inherit a member account or operate on another table or session',()=>{
+  const qr={tableId:'mesa',tableSession:'qr1'};
+  const request={table:'mesa',member:'m1',lines:[{id:'steak',qty:1}]};
+  let w=apply(seed(),'member','order',request,'qr',now,qr);
+  assert.equal(w.entities['order-qr'].member,undefined);
+  assert.equal(w.entities['order-qr'].tableSession,'qr1');
+  assert.throws(()=>apply(w,'member','order',{...request,table:'mesa2'},'other',now,qr),/fuera de la sesión/);
+  const id='order-qr',line='0';
+  w=apply(w,'kitchen','prepare',{id,line},'prep',now);
+  w=apply(w,'kitchen','ready',{id,line},'ready',now);
+  w=apply(w,'waiter','deliver',{id},'deliver',now);
+  assert.throws(()=>apply(w,'member','requestBill',{id,method:'Efectivo'},'bad',now,{...qr,tableSession:'qr2'}),/cuenta/);
+  assert.throws(()=>apply(w,'pos','pay',{id,method:'Membresía'},'bad-charge',now),/membresía/);
+  w=apply(w,'member','requestBill',{id,method:'Efectivo'},'bill',now,qr);
+  assert.equal(w.entities[id].paymentRequest,'Efectivo');
+});
+
+test('organization is recursive and preserves operational site IDs',()=>{
+  let w=apply(seed(),'manager','newUnit',{parent:'ctgc',name:'Servicios a socios'},'dept',now);
+  w=apply(w,'manager','newUnit',{parent:'organization-dept',name:'Comedor social'},'restaurant',now);
+  assert.equal(w.entities['organization-restaurant'].parent,'organization-dept');
+  assert.equal(w.entities.hoyo.unit,'restaurant-hoyo');
+  assert.equal(w.entities['restaurant-hoyo'].parent,'gastronomy');
+  assert.throws(()=>apply(w,'waiter','newUnit',{parent:'ctgc',name:'Otra'},'no',now),/autorizada/);
+});
+
+test('a spatial observation can route work to maintenance and notify an affected member',()=>{
+  let w=apply(seed(),'member','reserve',{site:'tenis',start:'2026-12-11T12:00:00-05:00',duration:60},'book',now);
+  w=apply(w,'security','observe',{camera:'cam-tenis',kind:'Incidencia',value:1},'reading',now);
+  w=apply(w,'security','confirm',{id:'observation-reading',department:'Mantenimiento',blocking:true},'assign',now);
+  assert.equal(w.entities['reservation-book'].state,'Afectada');
+  assert.equal(list(w,'notice').at(-1).member,'m1');
+  for(const step of ['work','inspect','finish'])w=apply(w,'maintenance','advance',{id:'task-assign'},step,now);
+  assert.equal(w.entities['reservation-book'].state,'Confirmada');
+  assert.equal(w.entities['observation-reading'].state,'Resuelta');
+  assert.match(list(w,'notice').at(-1).name,/restablecida/);
+});
+
+test('a member can accept their own wedding quote once, producing shared operational records',()=>{
+  const request={name:'Matrimonio Ortega',site:'salon',start:'2026-12-11T19:00:00-05:00',duration:240,guests:120};
+  let w=apply(seed(),'member','weddingRequest',request,'request',now);
+  const id='eventRequest-request';
+  w=apply(w,'events','quoteWedding',{id,budget:1500,catering:'Cena',contract:'CTGC-151'},'quote',now);
+  assert.throws(()=>apply(w,'member','acceptWedding',{id},'other',now,{memberId:'m-juan'}),/Cotización no disponible/);
+  w=apply(w,'member','acceptWedding',{id},'confirm',now);
+  const event=w.entities['event-confirm'];
+  assert.equal(w.entities[id].event,event.id);
+  assert.equal(list(w,'reservation').find(e=>e.event===event.id).site,'salon');
+  assert.equal(list(w,'task').filter(e=>e.event===event.id).length,6);
+  assert.equal(list(w,'entry').filter(e=>e.event===event.id).length,2);
+  assert.throws(()=>apply(w,'member','acceptWedding',{id},'repeat',now),/Cotización no disponible/);
+});
