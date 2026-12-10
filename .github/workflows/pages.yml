@@ -41,3 +41,12 @@ jobs:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Verify published application
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          page="${PAGES_URL%/}/"
+          curl --fail --silent --show-error --retry 6 --retry-all-errors --retry-delay 5 --max-time 20 "$page" -o /tmp/ctgc-index.html
+          grep -Fq 'Entity Intelligent Club' /tmp/ctgc-index.html
+          curl --fail --silent --show-error --retry 6 --retry-all-errors --retry-delay 5 --max-time 20 "${page}media/ctgc.glb" -o /tmp/ctgc.glb
+          node --input-type=module -e 'import { readFileSync } from "node:fs"; if (readFileSync("/tmp/ctgc.glb").subarray(0, 4).toString() !== "glTF") process.exit(1);'

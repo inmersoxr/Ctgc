@@ -47,18 +47,21 @@ export function seed() {
   ],operations:{}};
 }
 export const list = (w,type) => Object.values(w.entities).filter(e=>e.type===type);
+export const isSocial = site => site?.category==='Eventos'||['club','juegos'].includes(site?.id);
+export const isSport = site => ['Deportes','Golf','Hípica','Bienestar'].includes(site?.category);
+export const memberCard = id => 'CTGC-'+String(id).toUpperCase();
 export const blocked = (w,id) => list(w,'task').some(t=>t.site===id&&t.blocking&&t.state!=='Cerrada');
 export const stockAvailable = (w,id) => w.entities[id].qty - list(w,'order')
   .filter(o=>o.state==='En cocina').flatMap(o=>o.lines)
   .reduce((n,l)=>n+(l.state==='Pendiente'?(l.recipe[id]||0)*l.qty:0),0);
-export const dishAvailable = (w,d) => Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,id)>=qty);
+export const dishAvailable = (w,d) => !d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,id)>=qty);
 const gates = {
-  reserve:['member','sports'], cancel:['member','sports'], reschedule:['member','sports'],
+  reserve:['member','sports','events'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'],
   invite:['member','membership'], access:['security'], order:['member','waiter'], table:['waiter'],
   modify:['waiter'], service:['member'], serve:['waiter'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
   purchase:['purchase'], receive:['purchase'], task:['maintenance','ops','cleaning'],
-  advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], observe:['security','ops'], confirm:['security','ops'], event:['events'],
-  staff:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], menu:['food'], document:['manager']
+  advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'],
+  staff:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
 };
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 export function apply(world, role, action, data={}, key=crypto.randomUUID(), now=new Date().toISOString()) {
@@ -77,22 +80,57 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   const qty=(v,max=10000)=>{const n=Number(v);check(Number.isInteger(n)&&n>0&&n<=max,'Cantidad fuera de rango.');return n};
   const booking=(ignore)=>{
     const site=get(data.site,'site');
+    check(role==='events'?isSocial(site):role==='sports'?isSport(site):isSport(site)||isSocial(site),'Este espacio no está disponible para el perfil.');
     const start=new Date(data.start).valueOf(), end=start+qty(data.duration,720)*60000;
     check(Number.isFinite(start),'Selecciona una fecha y hora.');
     check(!blocked(w,site.id),'Instalación bloqueada.');
     check(!data.guests||qty(data.guests,500)<=site.capacity,'El grupo supera el aforo referencial de la instalación.');
     check(!list(w,'reservation').some(r=>r.id!==ignore&&r.site===site.id&&r.state!=='Cancelada'&&r.start<end&&start<r.end),'Existe una reserva incompatible.');
-    return {site:site.id,start,end,state:'Confirmada'};
+    return {site:site.id,start,end,state:'Confirmada',guests:data.guests?qty(data.guests,500):1};
   };
   let subject;
   if(action==='reserve') subject=add('reservation',data.label||'Reserva de socio',booking());
-  if(action==='reschedule') {subject=get(data.id,'reservation');check(subject.state!=='Cancelada','Reserva cancelada.');Object.assign(subject,booking(subject.id));}
-  if(action==='cancel') {subject=get(data.id,'reservation');check(subject.state!=='Cancelada','Reserva ya cancelada.');subject.state='Cancelada';}
+  if(['reschedule','cancel'].includes(action)){
+    subject=get(data.id,'reservation');
+    const site=get(subject.site,'site');
+    check(!subject.event&&!subject.session,'La reserva pertenece a una actividad coordinada.');
+    check(role==='events'?isSocial(site):role==='sports'?isSport(site):true,'Reserva de otra área.');
+    check(subject.state!=='Cancelada','Reserva cancelada.');
+    if(action==='reschedule')Object.assign(subject,booking(subject.id),{name:data.label||subject.name});
+    else subject.state='Cancelada';
+  }
+  if(action==='schedule'){
+    const b=booking();
+    const teacher=get(data.staff,'staff');
+    const kind=['Clase','Torneo'].includes(data.kind)?data.kind:'Clase';
+    check(!list(w,'session').some(c=>c.staff===teacher.id&&c.start<b.end&&b.start<c.end),'El instructor ya tiene una actividad en ese horario.');
+    subject=add('session',text(data.name),{...b,staff:teacher.id,kind,capacity:b.guests});
+    add('reservation',subject.name,{...b,session:subject.id});
+  }
+  if(action==='enroll'){
+    const session=get(data.id,'session');
+    check(!blocked(w,session.site),'La instalación está bloqueada.');
+    const registrations=list(w,'enrollment').filter(e=>e.session===session.id);
+    check(registrations.length<session.capacity,'El cupo está completo.');
+    check(!registrations.some(e=>e.member==='m1'),'La membresía ya está inscrita.');
+    subject=add('enrollment','Inscripción · '+session.name,{session:session.id,member:'m1',site:session.site,state:'Confirmada'});
+  }
   if(action==='invite') subject=add('invite',text(data.name),{state:'Invitado',code:key.slice(0,8).toUpperCase()});
   if(action==='access'){
-    subject=get(data.id,'invite');check(subject.state!=='Salió','Visita ya finalizada.');
-    subject.state=subject.state==='Invitado'?'Dentro':'Salió';
-    add('access',subject.name,{state:subject.state,site:'entrada',invite:subject.id,at:now});
+    const code=String(data.code??'').trim().toUpperCase();
+    const invite=w.entities[data.id]??list(w,'invite').find(e=>e.code===code);
+    const member=code&&list(w,'member').find(e=>memberCard(e.id)===code);
+    check(invite?.type==='invite'||member,'Código de invitación o carnet no encontrado.');
+    if(member){
+      check(member.state==='Activa','Membresía inactiva.');
+      const last=list(w,'access').filter(e=>e.member===member.id).at(-1);
+      subject=add('access',member.name,{state:last?.state==='Dentro'?'Salió':'Dentro',site:'entrada',member:member.id,at:now});
+    }else{
+      check(invite.state!=='Salió','Visita ya finalizada.');
+      invite.state=invite.state==='Invitado'?'Dentro':'Salió';
+      add('access',invite.name,{state:invite.state,site:'entrada',invite:invite.id,at:now});
+      subject=invite;
+    }
   }
   if(action==='table'){
     subject=get(data.id,'table');check(subject.state==='Libre','Mesa ya abierta.');subject.state='Ocupada';subject.guests=qty(data.guests,30);
@@ -103,6 +141,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(Array.isArray(data.lines)&&data.lines.length>0,'Agrega platos al pedido.');
     const lines=data.lines.map((l,index)=>{
       const d=get(l.id,'dish'), count=qty(l.qty,30);
+      check(!d.paused,'El plato está pausado.');
       check(d.site===table.site,'El plato no corresponde al establecimiento.');
       for(const [id,amount] of Object.entries(d.recipe)) totals[id]=(totals[id]||0)+amount*count;
       return {...d,id:String(index),dish:d.id,qty:count,state:'Pendiente',note:String(l.note||'').slice(0,120)};
@@ -123,7 +162,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     subject=add('service',text(data.name),{site:table.site,table:table.id,state:'Pendiente'});
   }
   if(action==='serve'){subject=get(data.id,'service');check(subject.state==='Pendiente','Solicitud atendida.');subject.state='Atendida';}
-  if(['prepare','ready','deliver','pay'].includes(action)) {
+  if(['prepare','ready','deliver','pay','tablePay'].includes(action)) {
     subject=get(data.id,'order');
     if(action==='prepare'||action==='ready'){
       const l=subject.lines.find(l=>l.id===data.line);
@@ -137,17 +176,20 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       if(subject.lines.every(l=>l.state==='Listo'))subject.state='Listo';
     }
     if(action==='deliver'){check(subject.state==='Listo','El pedido aún no está listo.');subject.state='Entregado';}
-    if(action==='pay'){
+    if(action==='pay'||action==='tablePay'){
+      if(action==='tablePay')check(subject.member==='m1'&&subject.paymentRequest==='Mercado Pago simulado'&&data.method===subject.paymentRequest,'Solicita primero el pago simulado desde la mesa.');
+      check(!subject.event,'El catering se liquida en la contabilidad del evento.');
       check(subject.state==='Entregado','La cuenta debe estar entregada y pendiente.');
-      check(['Membresía','Tarjeta simulada','Efectivo'].includes(data.method),'Método inválido.');
-      const discount=Number(data.discount||0);
+      check(['Membresía','Tarjeta simulada','Mercado Pago simulado','Efectivo'].includes(data.method),'Método inválido.');
+      const discount=action==='tablePay'?0:Number(data.discount||0);
       check(Number.isInteger(discount)&&discount>=0&&discount<=10,'Descuento fuera del límite autorizado (10%).');
       const amount=Math.round(subject.total*(100-discount)/100);
       if(data.method==='Membresía')get(subject.member,'member').balance+=amount;
-      add('entry','Venta gastronómica',{amount,site:subject.site,method:data.method,source:subject.id,account:data.method==='Membresía'?'Por cobrar':'Ingresos'});
+      add('entry','Venta gastronómica',{amount,site:subject.site,method:data.method,source:subject.id,member:data.method==='Membresía'?subject.member:undefined,account:data.method==='Membresía'?'Por cobrar':'Ingresos'});
       add('receipt','Recibo '+key.slice(0,5).toUpperCase(),{amount,order:subject.id,method:data.method,parts:Number(data.parts)===2?[Math.ceil(amount/2),Math.floor(amount/2)]:[amount]});
       subject.state='Liquidado';
-      if(!list(w,'order').some(o=>o.table===subject.table&&o.state!=='Liquidado'))get(subject.table,'table').state='Libre';
+      for(const request of list(w,'service'))if(request.order===subject.id)request.state='Atendida';
+      if(subject.table&&!list(w,'order').some(o=>o.table===subject.table&&o.state!=='Liquidado'))get(subject.table,'table').state='Libre';
     }
   }
   if(action==='purchase'){const stock=get(data.stock,'stock');subject=add('purchase','Compra · '+stock.name,{stock:stock.id,qty:qty(data.qty),received:0,state:'Pendiente',supplier:'supplier1'});}
@@ -158,14 +200,33 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     get(subject.stock,'stock').qty+=n;add('movement','Recepción de compra',{stock:subject.stock,qty:n,source:subject.id});
   }
   if(action==='task'){
-    const site=get(data.site,'site');subject=add('task',text(data.name),{site:site.id,assignee:data.assignee||'e1',state:'Pendiente',department:role==='cleaning'?'Limpieza':'Mantenimiento',blocking:!!data.blocking});
+    const site=get(data.site,'site');subject=add('task',text(data.name),{site:site.id,assignee:data.assignee||'e1',state:'Pendiente',department:role==='cleaning'?'Limpieza':'Mantenimiento',blocking:!!data.blocking,asset:data.asset?get(data.asset,'asset').id:undefined,procedure:data.procedure||undefined});
+    check(!subject.asset||w.entities[subject.asset].site===site.id,'El activo no pertenece a la instalación seleccionada.');
     if(subject.blocking) for(const r of list(w,'reservation'))if(r.site===site.id&&r.state==='Confirmada'&&r.end>Date.parse(now))r.state='Afectada';
   }
   if(action==='advance'){
     subject=get(data.id,'task');
     check(role==='ops'||({cleaning:'Limpieza',maintenance:'Mantenimiento',security:'Seguridad',food:'Gastronomía',finance:'Contabilidad',purchase:'Compras',hr:'Recursos humanos',events:'Eventos'})[role]===subject.department,'Tarea de otro departamento.');
     const next={Pendiente:'En curso','En curso':'Inspección',Inspección:'Cerrada'}[subject.state];
-    check(next,'La tarea ya está cerrada.');subject.state=next;
+    check(next,'La tarea ya está cerrada.');
+    if(next==='Cerrada'&&subject.event){
+      const related=(type)=>list(w,type).filter(e=>e.event===subject.event);
+      if(subject.department==='Compras')check(related('purchase').every(e=>e.state==='Recibida'),'La recepción de catering todavía está pendiente.');
+      if(subject.department==='Gastronomía')check(related('order').every(e=>['Entregado','Liquidado'].includes(e.state)),'Falta entregar el catering desde Meseros.');
+      if(subject.department==='Recursos humanos')check(subject.assignee,'Asigna un empleado al evento.');
+      if(subject.department==='Contabilidad')check(related('entry').filter(e=>e.account==='Por pagar').every(e=>e.settled),'Hay un pago del evento pendiente.');
+    }
+    if(next==='En curso'&&subject.event&&subject.department==='Limpieza'){
+      subject.blocking=true;
+      subject.procedure='Limpieza tras evento';
+      for(const r of list(w,'reservation')){
+        if(r.site===subject.site&&r.event!==subject.event&&r.state==='Confirmada'&&r.end>Date.parse(now))r.state='Afectada';
+      }
+    }
+    if(next==='Cerrada'&&subject.blocking&&subject.department==='Limpieza'){
+      subject.inspection='Conforme';subject.inspectedAt=now;
+    }
+    subject.state=next;
     if(next==='Cerrada'&&subject.observation)get(subject.observation,'observation').state='Resuelta';
     if(next==='Cerrada'&&!blocked(w,subject.site))for(const r of list(w,'reservation'))if(r.site===subject.site&&r.state==='Afectada')r.state='Confirmada';
   }
@@ -177,7 +238,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   if(action==='confirm'){
     subject=get(data.id,'observation');check(subject.state==='Observada','Lectura ya atendida.');
     subject.state='Confirmada';
-    if(subject.name==='Fuera de servicio')get(subject.source,'camera').state='Sin señal';
+    if(subject.name==='Fuera de servicio'&&w.entities[subject.source]?.type==='camera')get(subject.source,'camera').state='Sin señal';
     add('task','Atender · '+subject.name,{department:'Seguridad',site:subject.site,observation:subject.id,state:'Pendiente'});
   }
   if(action==='event'){
@@ -185,9 +246,55 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     subject=add('event',text(data.name),{...b,guests:qty(data.guests,500),amount:qty(data.budget,10000000)*100,contract:String(data.contract||'Contrato simulado'),catering:String(data.catering||'Servicio de club')});
     add('reservation',subject.name,{...b,event:subject.id});
     add('entry','Provisión · '+subject.name,{amount:-subject.amount,account:'Por pagar',method:'Simulado',event:subject.id,site:b.site});
+    if(data.dish){
+      const dish=get(data.dish,'dish');
+      const servings=qty(data.servings,120);
+      subject.dish=dish.id;subject.servings=servings;
+      for(const [id,amount] of Object.entries(dish.recipe)){
+        const stock=get(id,'stock');
+        const missing=Math.max(0,amount*servings-stockAvailable(w,id));
+        if(missing)add('purchase','Catering · '+stock.name,{stock:id,qty:missing,received:0,state:'Pendiente',supplier:'supplier1',event:subject.id,site:b.site},id);
+      }
+    }
     for(const department of ['Eventos','Gastronomía','Recursos humanos','Compras','Limpieza','Contabilidad']){
       add('task',department+' · '+subject.name,{department,event:subject.id,site:b.site,state:'Pendiente'},department);
     }
+  }
+  if(action==='catering'){
+    const event=get(data.id,'event');
+    const dish=get(event.dish,'dish');const servings=event.servings;
+    check(!list(w,'order').some(o=>o.event===event.id),'El catering ya fue enviado a cocina.');
+    check(list(w,'purchase').filter(p=>p.event===event.id).every(p=>p.state==='Recibida'),'Faltan recepciones para el catering.');
+    for(const [id,amount] of Object.entries(dish.recipe))check(stockAvailable(w,id)>=amount*servings,'Existencias insuficientes para el catering.');
+    subject=add('order','Catering · '+event.name,{site:dish.site,event:event.id,lines:[{...dish,id:'0',dish:dish.id,qty:servings,state:'Pendiente',note:'Evento · '+event.name}],state:'En cocina',at:now,total:dish.price*servings});
+  }
+  if(action==='assign'){
+    subject=get(data.id,'task');
+    check(subject.state!=='Cerrada'&&(role==='ops'||subject.department==='Recursos humanos'),'Tarea no disponible para asignación.');
+    const person=get(data.staff,'staff');
+    subject.assignee=person.id;
+  }
+  if(action==='eventClose'){
+    subject=get(data.id,'event');
+    check(subject.state!=='Cerrado','Evento ya cerrado.');
+    check(list(w,'task').filter(t=>t.event===subject.id).every(t=>t.state==='Cerrada'),'Quedan tareas del evento por cerrar.');
+    subject.state='Cerrado';
+    for(const r of list(w,'reservation'))if(r.event===subject.id)r.state='Completada';
+  }
+  if(action==='settle'){
+    subject=get(data.id,'entry');
+    check(['Por cobrar','Por pagar'].includes(subject.account)&&!subject.settled,'La cuenta ya está liquidada o no corresponde.');
+    if(subject.member&&subject.account==='Por cobrar')get(subject.member,'member').balance-=subject.amount;
+    const entry=add('entry',subject.account==='Por cobrar'?'Cobro simulado':'Pago simulado',{
+      amount:subject.amount,account:'Tesorería',method:'Transferencia simulada',source:subject.id,site:subject.site,member:subject.member
+    });
+    subject.settled=entry.id;
+  }
+  if(action==='dues'){
+    const person=get(data.id,'member');
+    const amount=qty(data.amount,100000)*100;
+    person.balance+=amount;
+    subject=add('entry','Cuota · '+person.name,{amount,account:'Por cobrar',method:'Cuota simulada',member:person.id});
   }
   if(action==='staff') {subject=get(data.id,'staff');subject.state=subject.state==='Presente'?'Salida':'Presente';}
   if(action==='payroll'){
@@ -195,9 +302,32 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     subject=add('entry','Nómina · '+person.name,{amount:-qty(data.amount,100000)*100,account:'Por pagar',method:'Simulado',staff:person.id});
   }
   if(action==='member') subject=add('member',text(data.name),{family:text(data.family),state:'Activa',balance:0});
-  if(action==='journal') subject=add('entry',text(data.name),{amount:-qty(data.amount,1000000)*100,account:'Egresos',method:'Simulado'});
+  if(action==='journal'){
+    const budget=data.budget?get(data.budget,'budget'):null;
+    subject=add('entry',text(data.name),{amount:-qty(data.amount,1000000)*100,account:'Egresos',method:'Simulado',budget:budget?.id});
+  }
   if(action==='budget') subject=add('budget',text(data.name),{amount:qty(data.amount,1000000)*100,state:'Aprobado'});
   if(action==='document') subject=add('document',text(data.name),{state:'Vigente'});
+  if(action==='previewDish'){
+    subject=get(data.id,'dish');
+    subject.views=(subject.views||0)+1;
+  }
+  if(action==='pauseDish'){
+    subject=get(data.id,'dish');
+    subject.paused=!subject.paused;
+  }
+  if(action==='requestBill'){
+    const order=get(data.id,'order');
+    check(order.member==='m1'&&order.state==='Entregado'&&!order.paymentRequest,'La cuenta ya fue solicitada o aún no está lista.');
+    check(['Mercado Pago simulado','Efectivo','Membresía'].includes(data.method),'Método inválido.');
+    order.paymentRequest=data.method;
+    subject=add('service','Solicitud de cuenta',{site:order.site,table:order.table,order:order.id,state:'Pendiente',method:data.method});
+  }
+  if(action==='review'){
+    const order=get(data.id,'order');
+    check(order.member==='m1'&&order.state==='Liquidado'&&!list(w,'review').some(r=>r.order===order.id),'Solo se admite una reseña por pedido liquidado.');
+    subject=add('review','Reseña del pedido',{order:order.id,site:order.site,member:order.member,rating:qty(data.rating,5),comment:String(data.comment||'').slice(0,120)});
+  }
   if(action==='menu') {subject=get(data.id,'dish');subject.price=qty(data.price,100000);}
   if(action==='close'){
     const entries=list(w,'entry').filter(e=>!e.closed&&(role==='finance'||(e.source&&e.site===data.site)));

@@ -24,6 +24,15 @@ El workflow [Deploy CTGC to GitHub Pages](.github/workflows/pages.yml) instala l
 
 El Club Operations Center permite seleccionar instalaciones, examinar sus fichas, abrir las capas y localizar las cámaras. El selector superior abre las 16 perspectivas. La presentación guiada propone un recorrido con reservas, un bloqueo y reapertura, pedidos, cocina, caja y una observación de cámara. Los permisos son simulados en el ejecutor de comandos. El build funciona con datos locales y sin servicios de identidad, facturación, pagos, videovigilancia o IA.
 
+## Recorridos de venta
+
+- **Menú de aplicaciones.** Abre **Aplicaciones** en la cabecera de escritorio o en la barra inferior del móvil. **Presentación** alterna entre una guía comercial y la exploración libre.
+- **Carta por mesa.** En Meseros o Administración gastronómica, abre el enlace de la mesa desde **QR por mesa**. La carta web se abre en esa mesa. Puedes previsualizar los platos, pedir, solicitar atención, ver el estado de Cocina y Mesa, simular el pago y dejar una reseña. El establecimiento puede cambiar precios, pausar platos y ver las aperturas de la vista y las porciones pedidas.
+- **Espacios y eventos.** Socio puede reservar un espacio deportivo o social. Deportes puede programar una actividad con instructor y cupos. Eventos puede encargar catering y genera las tareas de los departamentos. Compra y recepción habilitan la comanda, Recursos Humanos asigna personal, Contabilidad liquida la provisión y Limpieza inspecciona antes de reabrir el salón.
+- **Entidades.** En Seguridad, selecciona una instalación y abre sus cámaras, sensores y registros asociados. La misma ficha se abre desde el gemelo o los listados disponibles. Los vínculos muestran ambas direcciones, por ejemplo cámara a instalación e instalación a cámara.
+
+La vista del plato es una ilustración y la sugerencia se basa en disponibilidad de la carta. La demo simula Mercado Pago y el efectivo. La reseña queda local y el enlace a Google abre la búsqueda del club. Cada pestaña comparte el escenario con las pestañas del mismo origen dentro del mismo navegador. Para demostrar la sincronización entre cocina y mesa, ábrelas en pestañas del mismo navegador.
+
 ## Geometría y recursos
 
 - `spatial/CTGC.blend` es la fuente editable. `blender -b --python spatial/build.py` regenera el archivo y `public/media/ctgc.glb`. Los campos `entityId` enlazan la geometría con `src/sites.json` y el escenario.

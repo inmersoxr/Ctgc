@@ -65,3 +65,80 @@ test('invitations, events and spatial observations produce traceable records',()
   assert.equal(w.entities['observation-obs'].state,'Resuelta');
   assert.equal(w.entities['task-incident'].site,'tenis');
 });
+
+test('social reservations block event bookings, and linked catering, staffing and payment gate closure',()=>{
+  const input={name:'Reunión CTGC',site:'salon',start:'2026-12-11T10:00:00-05:00',duration:120,guests:8,budget:250,dish:'fruits',servings:8};
+  let w=apply(seed(),'member','reserve',input,'social',now);
+  assert.throws(()=>apply(w,'events','event',input,'conflict',now),/incompatible/);
+  assert.throws(()=>apply(w,'sports','cancel',{id:'reservation-social'},'bad',now),/área/);
+  w=apply(w,'member','cancel',{id:'reservation-social'},'cancel',now);
+  w=apply(w,'events','event',input,'socialevent',now);
+  const id='event-socialevent';
+  const purchase=list(w,'purchase').find(p=>p.event===id);
+  assert.equal(purchase.qty,8);
+  assert.throws(()=>apply(w,'food','catering',{id},'tooearly',now),/recepciones/);
+  w=apply(w,'purchase','receive',{id:purchase.id,qty:8},'receive',now);
+  w=apply(w,'food','catering',{id},'catering',now);
+  const orderid='order-catering';
+  w=apply(w,'kitchen','prepare',{id:orderid,line:'0'},'prepare',now);
+  w=apply(w,'kitchen','ready',{id:orderid,line:'0'},'ready',now);
+  w=apply(w,'waiter','deliver',{id:orderid},'deliver',now);
+  assert.equal(w.entities.fruit.qty,0);
+  assert.throws(()=>apply(w,'events','eventClose',{id},'closeearly',now),/tareas/);
+  const tasks=list(w,'task').filter(t=>t.event===id);
+  w=apply(w,'hr','assign',{id:tasks.find(t=>t.department==='Recursos humanos').id,staff:'e2'},'assignment',now);
+  w=apply(w,'finance','settle',{id:list(w,'entry').find(e=>e.event===id).id},'payment',now);
+  const actors=['events','food','hr','purchase','cleaning','finance'];
+  tasks.forEach((task,index)=>{
+    for(const step of ['start','inspect','close'])w=apply(w,actors[index],'advance',{id:task.id},actors[index]+step,now);
+  });
+  assert.equal(blocked(w,'salon'),false);
+  w=apply(w,'events','eventClose',{id},'close',now);
+  assert.equal(w.entities[id].state,'Cerrado');
+});
+
+test('access codes, member dues and settlement update the same subject',()=>{
+  let w=apply(seed(),'member','invite',{name:'Visita guiada'},'GUIDED77',now);
+  const access={code:'guided77'};
+  w=apply(w,'security','access',access,'enter',now);
+  w=apply(w,'security','access',access,'exit',now);
+  assert.deepEqual(list(w,'access').map(e=>e.state),['Dentro','Salió']);
+  w=apply(w,'security','access',{code:'CTGC-M1'},'member-entry',now);
+  assert.equal(w.entities['access-member-entry'].member,'m1');
+  w=apply(w,'membership','dues',{id:'m1',amount:20},'dues',now);
+  w=apply(w,'finance','settle',{id:'entry-dues'},'settle',now);
+  assert.equal(w.entities.m1.balance,0);
+  assert.throws(()=>apply(w,'finance','settle',{id:'entry-dues'},'dup',now),/liquidada/);
+});
+
+test('table menu analytics, pause, self-service payment and one review per order',()=>{
+  let w=apply(seed(),'member','previewDish',{id:'steak'},'views',now);
+  assert.equal(w.entities.steak.views,1);
+  w=apply(w,'food','pauseDish',{id:'steak'},'pause',now);
+  const data={table:'mesa',lines:[{id:'steak',qty:1}]};
+  assert.throws(()=>apply(w,'member','order',data,'paused',now),/pausado/);
+  w=apply(w,'food','pauseDish',{id:'steak'},'resume',now);
+  w=apply(w,'member','order',data,'order',now);
+  const id='order-order';
+  w=apply(w,'kitchen','prepare',{id,line:'0'},'prepare',now);
+  w=apply(w,'kitchen','ready',{id,line:'0'},'ready',now);
+  w=apply(w,'waiter','deliver',{id},'deliver',now);
+  assert.throws(()=>apply(w,'member','tablePay',{id,method:'Mercado Pago simulado'},'bad',now),/Solicita/);
+  w=apply(w,'member','requestBill',{id,method:'Mercado Pago simulado'},'bill',now);
+  w=apply(w,'member','tablePay',{id,method:'Mercado Pago simulado'},'payment',now);
+  assert.equal(w.entities[id].state,'Liquidado');
+  assert.equal(w.entities['service-bill'].state,'Atendida');
+  w=apply(w,'member','review',{id,rating:5,comment:'Excelente'},'review',now);
+  assert.throws(()=>apply(w,'member','review',{id,rating:5},'duplicate',now),/una reseña/);
+});
+
+test('a class holds the venue, prevents instructor conflicts and shares enrollment with the member',()=>{
+  const start='2026-12-11T11:00:00-05:00';
+  const input={name:'Clase de saque',kind:'Clase',site:'tenis',staff:'e1',start,duration:60,guests:4};
+  let w=apply(seed(),'sports','schedule',input,'lesson',now);
+  assert.throws(()=>apply(w,'sports','schedule',{...input,site:'racquet'},'other',now),/instructor/);
+  assert.throws(()=>apply(w,'member','reserve',input,'venue',now),/incompatible/);
+  w=apply(w,'member','enroll',{id:'session-lesson'},'enroll',now);
+  assert.equal(w.entities['enrollment-enroll'].session,'session-lesson');
+  assert.throws(()=>apply(w,'member','enroll',{id:'session-lesson'},'again',now),/inscrita/);
+});
