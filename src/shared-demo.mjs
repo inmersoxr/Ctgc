@@ -1,6 +1,14 @@
 const configured = import.meta.env.VITE_CTGC_WORKER_URL;
 export const connected = Boolean(configured) && new URLSearchParams(location.search).get('demo') !== 'local';
 const keyName = 'ctgc-demo-access';
+const tableFromHash = /^#mesa\/([a-zA-Z0-9-]{1,80})$/;
+export const guestTableId = connected ? location.hash.match(tableFromHash)?.[1] ?? '' : '';
+const guestStorage = 'ctgc-table-access:'+guestTableId;
+let tableKey = guestTableId ? sessionStorage.getItem(guestStorage) ?? '' : '';
+let opening;
+if (connected) window.addEventListener('hashchange',()=>{
+  if ((location.hash.match(tableFromHash)?.[1]??'')!==guestTableId) location.reload();
+});
 let key = connected ? sessionStorage.getItem(keyName) ?? '' : '';
 
 export function hasDemoKey() {
@@ -13,7 +21,7 @@ export function clearDemoKey() {
 }
 
 async function request(path,access,command) {
-  const headers = {Authorization:'Bearer '+access};
+  const headers = access ? {Authorization:'Bearer '+access} : {};
   if (command) headers['Content-Type'] = 'application/json';
   const response = await fetch(new URL(path,configured),{
     method:command?'POST':'GET',
@@ -32,17 +40,37 @@ export async function openDemo(access) {
   return result;
 }
 
+async function openTable() {
+  if (!opening) {
+    opening = request('/api/demo/tables/'+encodeURIComponent(guestTableId)+'/session','',{})
+      .then(payload=>{
+        tableKey = payload.key;
+        sessionStorage.setItem(guestStorage,tableKey);
+        return tableKey;
+      }).finally(()=>{ opening=undefined; });
+  }
+  return opening;
+}
+
 export async function readDemo() {
-  return request('/api/demo',key);
+  if (!guestTableId) return request('/api/demo',key);
+  try {
+    return await request('/api/demo',tableKey||await openTable());
+  } catch (error) {
+    if (error.status!==401) throw error;
+    tableKey='';
+    sessionStorage.removeItem(guestStorage);
+    return request('/api/demo',await openTable());
+  }
 }
 
 export async function writeDemo(role,action,data,context) {
   const id = crypto.randomUUID();
   const command = {id,role,action,data,context};
   try {
-    return await request('/api/demo/actions',key,command);
+    return await request('/api/demo/actions',guestTableId?tableKey:key,command);
   } catch (error) {
     if (error.status && error.status < 500) throw error;
-    return request('/api/demo/actions',key,command);
+    return request('/api/demo/actions',guestTableId?tableKey:key,command);
   }
 }

@@ -72,7 +72,7 @@ export const blocked = (w,id) => list(w,'task').some(t=>t.site===id&&t.blocking&
 export const stockAvailable = (w,id) => w.entities[id].qty - list(w,'order')
   .filter(o=>['En cocina','Programado'].includes(o.state)).flatMap(o=>o.lines)
   .reduce((n,l)=>n+(l.state==='Pendiente'?(l.recipe[id]||0)*l.qty:0),0);
-export const dishAvailable = (w,d) => !d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,id)>=qty);
+export const dishAvailable = (w,d) => d.available ?? (!d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,id)>=qty));
 const gates = {
   reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'],
   invite:['member','membership'], access:['security'], order:['member','waiter'], table:['waiter'],
@@ -483,6 +483,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   if(action==='document') subject=add('document',text(data.name),{state:'Vigente'});
   if(action==='previewDish'){
     subject=get(data.id,'dish');
+    if(guestAtTable)check(subject.site===get(context.tableId,'table').site,'El plato no corresponde al establecimiento.');
     subject.views=(subject.views||0)+1;
   }
   if(action==='pauseDish'){

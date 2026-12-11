@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
 import {blocked,dishAvailable,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
-import {clearDemoKey,connected,hasDemoKey,openDemo,readDemo,writeDemo} from './shared-demo.mjs';
+import {clearDemoKey,connected,guestTableId,hasDemoKey,openDemo,readDemo,writeDemo} from './shared-demo.mjs';
 import AppMenu from './AppMenu.jsx';
 import {familyFor} from './applications.mjs';
 import {QRCodeSVG} from 'qrcode.react';
@@ -394,14 +394,18 @@ const tour=[
   ['security','Valida la entrada y la salida. Registra una observación y localízala en el gemelo.']
 ];
 function App(){
-  const [w,setW]=useState(null),[role,setRole]=useState('ops'),[selected,select]=useState(''),[toast,setToast]=useState(''),[memberTab,setMemberTab]=useState('agenda'),[opsTab,setOpsTab]=useState('recinto'),[guide,setGuide]=useState(-1),[busy,setBusy]=useState(false),[dialog,setDialog]=useState(''),[menu,setMenu]=useState(false),[entityStack,setEntityStack]=useState([]);
+  const [w,setW]=useState(null),[role,setRole]=useState(guestTableId?'member':'ops'),[selected,select]=useState(''),[toast,setToast]=useState(''),[memberTab,setMemberTab]=useState(guestTableId?'carta':'agenda'),[opsTab,setOpsTab]=useState('recinto'),[guide,setGuide]=useState(-1),[busy,setBusy]=useState(false),[dialog,setDialog]=useState(''),[menu,setMenu]=useState(false),[entityStack,setEntityStack]=useState([]);
   const [memberId,setMemberId]=useState('m1');
   const [signedIn,setSignedIn]=useState(hasDemoKey);
   const [loginError,setLoginError]=useState('');
   const [pendingCore,setPendingCore]=useState(0);
-  const acceptShared=({world,corePending})=>{
+  const acceptShared=({world,corePending=0,sessionId})=>{
     setW(previous=>!previous||world.revision>=previous.revision?world:previous);
     setPendingCore(corePending);
+    if(guestTableId){
+      setTableSession(sessionId);
+      setTableContext(world.entities[guestTableId]);
+    }
   };
   function signOut(){
     clearDemoKey();
@@ -430,7 +434,7 @@ function App(){
     if(location.hash.startsWith('#mesa/'))history.replaceState(null,'',location.pathname+location.search);
     setMeal(null);setTableContext(null);setRole(r);select(id);setOpsTab('recinto');if(r==='member')setMemberTab('agenda');window.scrollTo(0,0);};
   useEffect(()=>{
-    if(connected&&!signedIn)return;
+    if(connected&&!signedIn&&!guestTableId)return;
     let active=true,syncing=false;
     const sync=async()=>{
       if(syncing)return;
@@ -445,7 +449,7 @@ function App(){
         }
       }catch(error){
         if(!active)return;
-        if(connected&&error.status===401){
+        if(connected&&!guestTableId&&error.status===401){
           signOut();
           setLoginError(error.message);
         }else setToast(error.message);
@@ -465,7 +469,7 @@ function App(){
     };
   },[signedIn]);
   useEffect(()=>{
-    if(!w)return;
+    if(!w||connected)return;
     function followTable(){
       const table=tableFromLocation(w);
       if(!table)return;
@@ -508,7 +512,7 @@ function App(){
     return <button className={className+(active?' active':'')} aria-current={active?'location':undefined}
       onClick={()=>navigate(target)} key={target}><Icon size={18}/>{label}</button>;
   });
-  if(connected&&!signedIn)return <main className="demo-login">
+  if(connected&&!signedIn&&!guestTableId)return <main className="demo-login">
     <h1>Entity Intelligent Club</h1>
     <form onSubmit={signIn}>
       <label>Código de la demostración <input name="access" type="password" required autoComplete="off" maxLength={200}/></label>
@@ -519,7 +523,7 @@ function App(){
   if(!w)return <p role="status">{toast||'Abriendo Entity Intelligent Club…'}</p>;
   return <EntityContext.Provider value={showEntity}><MemberContext.Provider value={memberId}><div className="app">
     <header className="topbar"><div className="brand"><span className="logo"><Command size={25}/></span><div><b>Entity <span>Intelligent Club</span></b><small>CUENCA TENIS & GOLF CLUB</small></div></div>
-    <div className="top-actions"><button className="outline presentation" aria-label="Presentación" onClick={()=>step(guide<0?0:-1)}><Play size={14}/> <span>Presentación</span></button><button className="app-launch-button" aria-haspopup="dialog" aria-expanded={menu} onClick={()=>setMenu(true)}><LayoutGrid size={17}/> Aplicaciones</button><button className="icon bell" aria-label="Actividad" onClick={()=>setDialog('activity')}><Bell size={18}/></button></div></header>
+    {!guestTableId&&<div className="top-actions"><button className="outline presentation" aria-label="Presentación" onClick={()=>step(guide<0?0:-1)}><Play size={14}/> <span>Presentación</span></button><button className="app-launch-button" aria-haspopup="dialog" aria-expanded={menu} onClick={()=>setMenu(true)}><LayoutGrid size={17}/> Aplicaciones</button><button className="icon bell" aria-label="Actividad" onClick={()=>setDialog('activity')}><Bell size={18}/></button></div>}</header>
     {!tableContext&&<aside className="sidebar"><span className="nav-label">{role==='member'?'MI CLUB':familyFor(role)?.name.toUpperCase()}</span><nav aria-label="Navegación de la aplicación">{navItems('nav')}</nav><div className="sidebar-bottom"><button className="nav" onClick={()=>setDialog('about')}><CircleHelp size={17}/> Acerca de la demo</button><small>POWERED BY ENTITY OS</small></div></aside>}
     <main className={tableContext?'table-workspace':undefined}>
       <div className="breadcrumb">CTGC <ChevronRight size={13}/> {role==='ops'?'Operaciones':roles[role]}</div>

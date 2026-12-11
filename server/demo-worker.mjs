@@ -2,6 +2,7 @@ import {DurableObject} from 'cloudflare:workers';
 import {apply,roles,seed} from '../src/world.mjs';
 import {coreClient} from './entity-core.mjs';
 import {operationBatch} from './demo-projection.mjs';
+import {findTableAccess,installTableAccess,issueTableAccess,tableCanAct,tableRoute,tableWorld} from './table-access.mjs';
 
 const json = (value,status=200) => Response.json(value,{status});
 const fail = (message,status) => json({error:message},status);
@@ -37,11 +38,11 @@ async function route(request,env) {
   const origin = request.headers.get('Origin');
   if (origin && origin !== env.CTGC_FRONTEND_ORIGIN) return fail('Origen no autorizado.',403);
   const path = new URL(request.url).pathname;
-  if (!['/api/demo','/api/demo/actions','/api/demo/core'].includes(path)) return fail('Ruta inexistente.',404);
+  const table = tableRoute.test(path);
+  if (!table && !['/api/demo','/api/demo/actions','/api/demo/core'].includes(path)) return fail('Ruta inexistente.',404);
   if (request.method === 'OPTIONS') return new Response(null,{status:204});
-  const method = path.endsWith('/actions') ? 'POST' : 'GET';
+  const method = table || path.endsWith('/actions') ? 'POST' : 'GET';
   if (request.method !== method) return fail('Método no permitido.',405);
-  if (!await authorized(request,env)) return fail('Ingresa el código de acceso de la demostración.',401);
   try {
     return await env.CTGC.getByName('ctgc-demo').fetch(request);
   } catch {
@@ -58,6 +59,7 @@ export class ClubDemo extends DurableObject {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS world (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, command TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL);`);
+    installTableAccess(this.sql);
   }
 
   snapshot() {
@@ -65,15 +67,22 @@ export class ClubDemo extends DurableObject {
     return saved ? JSON.parse(saved.payload) : seed();
   }
 
-  state() {
+  state(session) {
     const {operations,...world} = this.snapshot();
+    if (session) return json({world:tableWorld(world,session),sessionId:session.id});
     const {count} = this.sql.exec('SELECT count(*) AS count FROM outbox').one();
     return json({world,corePending:count});
   }
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    const table = path.match(tableRoute);
+    if (table) return issueTableAccess(this.storage,this.snapshot(),table[1],request);
+    const presenter = await authorized(request,this.env);
+    const session = presenter ? null : await findTableAccess(this.sql,request.headers.get('Authorization')??'');
+    if (!presenter && !session) return fail('Ingresa el código de acceso de la demostración.',401);
     if (path === '/api/demo/core') {
+      if (!presenter) return fail('Esta consulta está reservada para la administración.',403);
       try {
         await coreClient(this.env).verifySpace();
         return json({space:this.env.CTGC_ENTITY_SPACE,connected:true});
@@ -81,7 +90,7 @@ export class ClubDemo extends DurableObject {
         return fail('Entity Core no confirmó la conexión.',503);
       }
     }
-    if (request.method === 'GET') return this.state();
+    if (request.method === 'GET') return this.state(session);
     const input = await request.text();
     if (encoder.encode(input).length > 16384) return fail('Operación demasiado grande.',413);
     let command;
@@ -92,17 +101,20 @@ export class ClubDemo extends DurableObject {
         !data || typeof data !== 'object' || Array.isArray(data)) {
       return fail('Operación no válida.',400);
     }
+    if (session && role!=='member') return fail('La sesión solo autoriza el servicio de esta mesa.',403);
     const {memberId,tableId,tableSession} = context ?? {};
-    const actor = tableId ? {tableId,tableSession} : {memberId};
+    const actor = session ? {tableId:session.table_id,tableSession:session.id}
+      : tableId ? {tableId,tableSession} : {memberId};
     const normalized = JSON.stringify({role,action,data,actor});
     // Schedule before the transaction. An alarm never sees uncommitted SQLite writes.
     if (await this.storage.getAlarm() === null) await this.storage.setAlarm(Date.now()+3000);
     return this.storage.transactionSync(()=>{
       const previous = this.sql.exec('SELECT command FROM actions WHERE id=?',id).toArray()[0];
-      if (previous) return previous.command === normalized ? this.state() : fail('Operación repetida con otros datos.',409);
+      if (previous) return previous.command === normalized ? this.state(session) : fail('Operación repetida con otros datos.',409);
       const before = this.snapshot();
-      if (role==='member' && (tableId
-        ? typeof tableId !== 'string' || !Object.hasOwn(before.entities,tableId) || before.entities[tableId]?.type!=='table' || typeof tableSession!=='string' || !uuid.test(tableSession)
+      if (session && !tableCanAct(before,session,action,data)) return fail('La sesión solo autoriza operaciones de esta mesa.',403);
+      if (role==='member' && (actor.tableId
+        ? typeof actor.tableId !== 'string' || !Object.hasOwn(before.entities,actor.tableId) || before.entities[actor.tableId]?.type!=='table' || typeof actor.tableSession!=='string' || !uuid.test(actor.tableSession)
         : typeof memberId !== 'string' || !Object.hasOwn(before.entities,memberId) || before.entities[memberId]?.type!=='member')) {
         return fail('El socio o la mesa no está disponible.',400);
       }
@@ -116,7 +128,7 @@ export class ClubDemo extends DurableObject {
       this.sql.exec('INSERT INTO actions VALUES (?,?)',id,normalized);
       this.sql.exec('INSERT INTO world VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',JSON.stringify(after));
       this.sql.exec('INSERT INTO outbox VALUES (?,?)',after.revision,JSON.stringify(batch));
-      return this.state();
+      return this.state(session);
     });
   }
 

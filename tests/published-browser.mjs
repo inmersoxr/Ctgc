@@ -17,7 +17,9 @@ async function login(context,url) {
 }
 
 try {
-  const mobile = await login(await browser.newContext(devices['Pixel 7']),new URL('#mesa/mesa',CTGC_PUBLISHED_URL).href);
+  const mobile = await (await browser.newContext(devices['Pixel 7'])).newPage();
+  await mobile.goto(new URL('#mesa/mesa',CTGC_PUBLISHED_URL).href);
+  assert.equal(await mobile.getByLabel('Código de la demostración').count(),0);
   await mobile.getByRole('heading',{name:'Carta de mesa'}).waitFor();
   await mobile.getByText('Mesa identificada por QR').waitFor();
   const desktop = await login(await browser.newContext(),CTGC_PUBLISHED_URL);

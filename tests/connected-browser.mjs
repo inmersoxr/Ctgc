@@ -69,7 +69,10 @@ try {
     await tab.getByLabel('Código de la demostración').fill(access);
     await tab.getByRole('button',{name:'Entrar',exact:true}).click();
   }
-  await login(page,frontend+'/#mesa/mesa');
+  await page.goto(frontend+'/#mesa/mesa');
+  await page.getByRole('heading',{name:'Carta de mesa'}).waitFor();
+  assert.equal(await page.getByLabel('Código de la demostración').count(),0);
+  assert.equal(await page.getByRole('button',{name:'Aplicaciones',exact:true}).count(),0);
   await login(kitchen,frontend);
   await kitchen.getByRole('button',{name:'Aplicaciones',exact:true}).click();
   await kitchen.getByRole('button',{name:'Gastronomía',exact:true}).click();
@@ -79,6 +82,22 @@ try {
   await kitchen.getByRole('button',{name:'Iniciar',exact:true}).click();
   await kitchen.getByRole('button',{name:'Marcar listo',exact:true}).click();
   await page.getByText('Listo',{exact:true}).first().waitFor();
+  const second = await request('/api/demo/tables/mesa/session',{method:'POST'});
+  assert.equal(second.status,201);
+  const {key:guestKey}=await second.json();
+  const guestHeaders={Authorization:'Bearer '+guestKey,'Content-Type':'application/json'};
+  const scoped = await (await request('/api/demo',{headers:guestHeaders})).json();
+  assert.ok(scoped.world.entities.steak);
+  for(const privateId of ['ctgc','m1','mesa2','fruits','cam-tenis']) assert.equal(scoped.world.entities[privateId],undefined);
+  assert.equal(Object.values(scoped.world.entities).some(entity=>entity.type==='order'),false);
+  const root = await (await request('/api/demo',{headers})).json();
+  const orderId=Object.values(root.world.entities).find(entity=>entity.type==='order').id;
+  const guestAction=(role,action,data)=>request('/api/demo/actions',{method:'POST',headers:guestHeaders,
+    body:JSON.stringify({id:randomUUID(),role,action,data,context:{memberId:'m1',tableId:'mesa2'}})});
+  assert.equal((await guestAction('manager','budget',{name:'Fuera de ámbito',amount:10})).status,403);
+  assert.equal((await guestAction('member','requestBill',{id:orderId,method:'Efectivo'})).status,403);
+  assert.equal((await guestAction('member','service',{table:'mesa2',name:'Solicitar mesero'})).status,403);
+  assert.equal((await request('/api/demo/core',{headers:guestHeaders})).status,403);
   const start = '2027-07-13T16:00:00Z';
   const command = {role:'sports',action:'reserve',data:{site:'tenis',start,duration:60}};
   const send = id=>request('/api/demo/actions',{method:'POST',headers,body:JSON.stringify({...command,id})});
