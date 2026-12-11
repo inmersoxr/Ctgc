@@ -1,0 +1,72 @@
+name: CTGC Windows Core tunnel
+run-name: CTGC Windows Core tunnel (${{ inputs.mode }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Acción sobre el Core de demostración
+        type: choice
+        options:
+          - probe
+          - import
+        default: probe
+      probe_origin:
+        description: Origen HTTPS temporal para la prueba de disponibilidad
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ctgc-core-tunnel
+  cancel-in-progress: false
+
+jobs:
+  tunnel:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check readiness and SQLite
+        env:
+          CTGC_TUNNEL_ORIGIN: ${{ inputs.mode == 'import' && secrets.CTGC_ENTITY_ORIGIN || inputs.probe_origin }}
+        run: |
+          node --input-type=module <<'JS'
+          try {
+            const origin = process.env.CTGC_TUNNEL_ORIGIN;
+            if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/.test(origin ?? '')) {
+              throw new Error('Configura el origen HTTPS de Cloudflare Quick Tunnel.');
+            }
+            console.log('::add-mask::' + origin);
+            const response = await fetch(new URL('/ready', origin), {
+              redirect: 'error',
+              signal: AbortSignal.timeout(12000)
+            });
+            if (!response.ok) throw new Error('El endpoint público respondió HTTP ' + response.status + '.');
+            const {status, api_version, database_schema_version} = await response.json();
+            if (status !== 'ready' || api_version !== 'v1' || !Number.isInteger(database_schema_version)) {
+              throw new Error('El endpoint no confirmó disponibilidad de Entity Core v1 y SQLite.');
+            }
+            console.log('Entity Core v1 disponible. Esquema SQLite: ' + database_schema_version);
+          } catch (error) {
+            console.error(error.message);
+            process.exitCode = 1;
+          }
+          JS
+      - name: Authenticate and import CTGC topology
+        if: inputs.mode == 'import'
+        env:
+          CTGC_ENTITY_ORIGIN: ${{ secrets.CTGC_ENTITY_ORIGIN }}
+          CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
+          CTGC_ENTITY_SPACE: ctgc
+        run: |
+          node scripts/core-preflight.mjs
+          node scripts/core-reference-import.mjs --apply
+          node scripts/core-reference-import.mjs --apply
