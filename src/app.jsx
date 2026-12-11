@@ -734,7 +734,8 @@ function Management({w,role,run,participant}) {
   const config={
     membership:['Alta familiar','member',[['name','Nombre del socio'],['family','Familia']]],
     finance:['Registrar egreso','journal',[['name','Concepto'],['amount','USD','number'],['budget','Presupuesto asociado',[['','Sin asociar'],...opts(list(w,'budget'))],undefined,false],
-      ['event','Evento',[['','Sin asociar'],...opts(list(w,'event').filter(event=>event.state!=='Cerrado'))],undefined,false]]],
+      ['event','Evento',[['','Sin asociar'],...opts(list(w,'event').filter(event=>event.state!=='Cerrado'))],undefined,false],
+      ['task','Intervención asociada',[['','Sin asociar'],...list(w,'task').map(task=>[task.id,task.name+' · '+(w.entities[task.site]?.name??task.department)])],undefined,false]]],
     manager:['Nuevo presupuesto','budget',[['name','Concepto'],['amount','USD','number']]],
     purchase:['Solicitud de compra','purchase',[['stock','Insumo',list(w,'stock').map(stock=>[stock.id,
       stock.name+' · '+(w.entities[stock.site]?.name??'Bodega central')])],['supplier','Proveedor',opts(list(w,'supplier').filter(supplier=>supplier.state==='Activo'))],

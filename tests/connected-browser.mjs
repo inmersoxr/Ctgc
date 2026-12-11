@@ -349,6 +349,23 @@ try {
   assert.equal(financeView.entities['cam-hoyo'],undefined);
   assert.equal(financeView.entities[expense.id],undefined);
   assert.equal((await scopedAction(accounts,'finance','journal',{name:'Fuera de ámbito',amount:10,event:eventId})).status,403);
+  const repairInput={name:'Repuesto para red de Tenis',amount:35,task:task.id};
+  assert.equal((await scopedAction(accounts,'finance','journal',repairInput)).status,403);
+  const tennisAccounts=await scopedActor('Contabilidad de Tenis','tennis-team','finance');
+  const tennisLedger=(await (await scopedRequest(tennisAccounts)).json()).world;
+  assert.ok(tennisLedger.entities[task.id]);
+  assert.equal(tennisLedger.entities[task.id].observation,undefined);
+  assert.equal(tennisLedger.entities['cam-tenis'],undefined);
+  assert.equal((await scopedAction(tennisAccounts,'finance','advance',{id:task.id})).status,403);
+  const postedRepair=await scopedAction(tennisAccounts,'finance','journal',repairInput);
+  assert.equal(postedRepair.status,200);
+  const repairWorld=(await postedRepair.json()).world;
+  const repairId=repairWorld.events[0].subject;
+  assert.equal(repairWorld.entities[repairId].site,'tenis');
+  assert.equal(repairWorld.entities[repairId].amount,-3500);
+  const serviceWorld=(await (await scopedRequest(service)).json()).world;
+  assert.equal(serviceWorld.entities[task.id].recordedExpenses,3500);
+  assert.equal(serviceWorld.entities[repairId],undefined);
   assert.equal((await scopedAction(accounts,'finance','close',{})).status,200);
   const consolidated=(await (await request('/api/demo',{headers})).json()).world;
   assert.equal(consolidated.entities[expense.id].closed,undefined);
@@ -560,6 +577,9 @@ try {
   const proof=await graph.json();
   assert.ok(Number.isFinite(Date.parse(proof.confirmedAt)));
   assert.ok(proof.relationships.some(edge=>edge.type==='for_table'&&edge.name===root.world.entities.mesa.name));
+  const repairGraph=await request('/api/demo/core/graph/'+repairId,{headers});
+  assert.equal(repairGraph.status,200);
+  assert.ok((await repairGraph.json()).relationships.some(edge=>edge.type==='for_task'&&edge.name===task.name));
   if(testRetry){
     assert.equal(attempts.get(failedBatch),2,'Se reintentó el mismo lote.');
     assert.equal(delivered.filter(batch=>batch.request_id===failedBatch).length,1,'El lote solo se confirmó una vez.');
@@ -571,6 +591,8 @@ try {
     edge.source.key===registeredId&&edge.type==='operated_by'&&edge.target.key==='tennis-team')));
   assert.ok(delivered.some(batch=>batch.provenance.action==='shiftAttendance'&&batch.entities.some(entity=>
     entity.key===shiftId&&entity.state.state==='Completado'&&entity.state.checkInAt&&entity.state.checkOutAt)));
+  assert.ok(delivered.some(batch=>batch.provenance.action==='journal'&&batch.relations.some(edge=>
+    edge.type==='for_task'&&edge.source.key===repairId&&edge.target.key===task.id)));
   assert.ok(delivered.some(batch=>batch.source==='ctgc-demo-access'&&batch.provenance.event==='revoked'&&
     batch.entities.some(entity=>entity.type==='AccessGrant'&&entity.key===secondScope&&entity.state.status==='Revocado')));
   assert.ok(delivered.some(batch=>batch.source==='ctgc-demo-access'&&batch.relations.some(edge=>edge.type==='delegated_by')));

@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrowLeft, ChevronRight, Clock3, Link2, MapPin, X} from 'lucide-react';
 import {canInspect,entityTypes,relations,spatialAnchor} from './entityGraph.mjs';
-import {money,roles} from './world.mjs';
+import {money,roles,taskExpenses} from './world.mjs';
 
 const date=new Intl.DateTimeFormat('es-EC',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Guayaquil'});
 export function RelationshipList({w,id,role,onOpen,memberId}) {
@@ -42,10 +42,12 @@ export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClo
   const visible=canInspect(entity,role,memberId);
   const where=spatialAnchor(w,id);
   const history=w.events.filter(e=>e.subject===id&&(role!=='member'||(e.role==='member'&&(e.actor??'m1')===memberId)));
+  const recordedExpenses=entity?.type==='task'?entity.recordedExpenses??taskExpenses(w).get(id):undefined;
   const details=visible&&[
     ['Estado',entity.state],['Área',entity.category],['Capacidad referencial',entity.capacity],
     ['Cargo',entity.position],
     ['Cantidad',entity.qty],['Importe',entity.amount!=null?money(entity.amount):null],
+    ['Egresos de la intervención',recordedExpenses!=null?money(recordedExpenses):null],
     ['Inicio',Number.isFinite(entity.start)?date.format(entity.start):null],
     ['Fin',Number.isFinite(entity.end)?date.format(entity.end):null],
     ['Entrada registrada',entity.checkInAt?date.format(new Date(entity.checkInAt)):null],

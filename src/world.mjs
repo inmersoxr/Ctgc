@@ -74,6 +74,13 @@ export function seed() {
   ],operations:{}};
 }
 export const list = (w,type) => Object.values(w.entities).filter(e=>e.type===type);
+export function taskExpenses(world) {
+  const totals=new Map();
+  for(const entry of list(world,'entry')){
+    if(entry.task&&entry.account==='Egresos')totals.set(entry.task,(totals.get(entry.task)??0)-entry.amount);
+  }
+  return totals;
+}
 export function eventOutcome(world,eventId) {
   const event=world.entities[eventId];
   const entries=list(world,'entry').filter(entry=>entry.event===eventId);
@@ -690,10 +697,14 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   if(action==='member') subject=add('member',text(data.name),{family:text(data.family),state:'Activa',balance:0});
   if(action==='journal'){
     const budget=data.budget?get(data.budget,'budget'):null;
-    const event=data.event?get(data.event,'event'):null;
+    const task=data.task?get(data.task,'task'):null;
+    check(!task||!data.event||task.event===data.event,'La intervención seleccionada pertenece a otra operación.');
+    const eventId=data.event||task?.event;
+    const event=eventId?get(eventId,'event'):null;
     check(!event||event.state!=='Cerrado','El evento ya está cerrado.');
+    const site=task?.site??event?.site;
     subject=add('entry',text(data.name),{amount:-qty(data.amount,1000000)*100,account:'Egresos',
-      method:'Simulado',budget:budget?.id,event:event?.id,site:event?.site,unit:event?undefined:budget?.unit??context.unitId});
+      method:'Simulado',budget:budget?.id,event:event?.id,task:task?.id,site,unit:site?undefined:budget?.unit??context.unitId});
   }
   if(action==='newUnit'){
     const parent=get(data.parent,'organization');

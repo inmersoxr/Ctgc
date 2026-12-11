@@ -135,6 +135,16 @@ try{
   const incident=page.locator('.row').filter({hasText:'Atender · Conteo anónimo'});
   for(const name of ['Iniciar','Enviar a inspección','Cerrar tras inspección'])await incident.getByRole('button',{name,exact:true}).click();
   await page.getByText('Resuelta',{exact:true}).last().waitFor();
+  await choose(mirror,'finance');
+  await mirror.getByLabel('Concepto').fill('Repuesto de prueba');
+  await mirror.getByLabel('USD').fill('35');
+  await mirror.getByLabel('Intervención asociada').selectOption({label:'Atender · Conteo anónimo · Tenis exterior'});
+  await click(mirror,'Guardar');
+  await mirror.getByRole('button',{name:'Repuesto de prueba',exact:true}).waitFor();
+  await incident.getByRole('button',{name:'Atender · Conteo anónimo',exact:true}).click();
+  const cost=page.getByRole('dialog').getByText('Egresos de la intervención',{exact:true}).locator('xpath=following-sibling::dd[1]');
+  assert.match(await cost.textContent(),/35[.,]00/);
+  await click(page,'Cerrar ficha de entidad');
   await choose(page,'events');
   await page.getByLabel('Nombre del evento').fill('Presentación comercial');
   await page.getByLabel('Inicio · Ecuador').fill('2027-01-15T10:00');
