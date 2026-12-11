@@ -50,6 +50,9 @@ export function containsOrganization(entities,current,unit) {
 export function entityWithinOrganization(entities,entity,unit) {
   if(entity?.type==='receipt')entity=entities[entity.order];
   if(!entity)return false;
-  const parent=entity.type==='organization'?entity.id:entity.unit??entities[entity.site]?.unit;
+  const site=entity.site??(entity.type==='stock'?'bodega':
+    entity.type==='purchase'?(entities[entity.stock]?.site??'bodega'):undefined);
+  const assignedUnit=entities[entity.unit]?.type==='organization'?entity.unit:undefined;
+  const parent=entity.type==='organization'?entity.id:assignedUnit??entities[site]?.unit;
   return containsOrganization(entities,parent,unit);
 }

@@ -285,9 +285,17 @@ try {
   eventRecords.push(setupWorld.entities[setupId]);
 
   const purchase=eventRecords.find(entity=>entity.type==='purchase');
-  const concurrentReceipts=await Promise.all([action('purchase','receive',{id:purchase.id,qty:purchase.qty}),
-    action('purchase','receive',{id:purchase.id,qty:purchase.qty})]);
+  assert.equal(purchase.site,'bodega');
+  const weddingBuyer=await scopedActor('Bodega de catering','finance-unit','purchase');
+  const tennisBuyer=await scopedActor('Compras de Tenis','tennis-team','purchase');
+  const receiptInput={id:purchase.id,qty:purchase.qty};
+  assert.equal((await scopedAction(tennisBuyer,'purchase','receive',receiptInput)).status,403);
+  const concurrentReceipts=await Promise.all([scopedAction(weddingBuyer,'purchase','receive',receiptInput),
+    scopedAction(weddingBuyer,'purchase','receive',receiptInput)]);
   assert.deepEqual(concurrentReceipts.map(response=>response.status).sort(),[200,409]);
+  const receiptWorld=(await concurrentReceipts.find(response=>response.ok).json()).world;
+  assert.equal(Object.values(receiptWorld.entities).find(entity=>entity.type==='movement'&&entity.source===purchase.id).site,'bodega');
+  assert.equal(receiptWorld.entities[purchase.stock].qty,purchase.qty);
   const catering=await perform('food','catering',{id:eventId});
   const cateringOrder=catering.events[0].subject;
   await perform('kitchen','prepare',{id:cateringOrder,line:'0'});

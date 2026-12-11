@@ -458,7 +458,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     const stock=get(data.stock,'stock'),supplier=get(data.supplier||'supplier1','supplier');
     check(supplier.state==='Activo','Proveedor inactivo.');
     subject=add('purchase','Compra · '+stock.name,{stock:stock.id,qty:qty(data.qty),received:0,
-      state:data.requiresApproval?'Por aprobar':'Pendiente',supplier:supplier.id,site:stock.site,unit:context.unitId});
+      state:data.requiresApproval?'Por aprobar':'Pendiente',supplier:supplier.id,site:stock.site??'bodega',unit:context.unitId});
   }
   if(action==='approvePurchase'){
     subject=get(data.id,'purchase');
@@ -473,12 +473,13 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     subject.received+=n;subject.state=subject.received===subject.qty?'Recibida':'Parcial';
     const stock=get(subject.stock,'stock');
     stock.qty+=n;
-    add('movement','Recepción de compra',{stock:stock.id,qty:n,source:subject.id,site:stock.site,
+    add('movement','Recepción de compra',{stock:stock.id,qty:n,source:subject.id,site:stock.site??subject.site??'bodega',
       unitCost:costOf(stock),cost:costOf(stock)*n});
   }
   if(action==='transferStock'){
     const source=get(data.stock,'stock'),site=get(data.site,'site'),amount=qty(data.qty);
-    check(source.site!==site.id,'Selecciona una ubicación distinta.');
+    const origin=source.site??'bodega';
+    check(origin!==site.id,'Selecciona una ubicación distinta.');
     check(stockAvailable(w,source.id)>=amount,'El traslado supera las existencias libres.');
     const current=stockAt(w,source.id,site.id);
     const target=current?.site===site.id?current:add('stock',source.name,{
@@ -486,7 +487,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     source.qty-=amount;
     target.qty+=amount;
     subject=add('transfer','Traslado · '+source.name,{stock:source.id,targetStock:target.id,qty:amount,site:site.id,state:'Recibido'});
-    add('movement','Salida de existencias',{stock:source.id,qty:-amount,site:source.site,source:subject.id},'-out');
+    add('movement','Salida de existencias',{stock:source.id,qty:-amount,site:origin,source:subject.id},'-out');
     add('movement','Entrada de existencias',{stock:target.id,qty:amount,site:site.id,source:subject.id},'-in');
   }
   if(action==='task'){
@@ -589,9 +590,11 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       const servings=qty(input.servings,120);
       subject.dish=dish.id;subject.servings=servings;
       for(const [id,amount] of Object.entries(dish.recipe)){
-        const stock=get(id,'stock');
-        const missing=Math.max(0,amount*servings-stockAvailable(w,id));
-        if(missing)add('purchase','Catering · '+stock.name,{stock:id,qty:missing,received:0,state:'Pendiente',supplier:'supplier1',event:subject.id,site:b.site},id);
+        const stock=stockAt(w,id,dish.site);
+        check(stock,'La receta no tiene una existencia configurada para este establecimiento.');
+        const missing=Math.max(0,amount*servings-stockAvailable(w,stock.id));
+        if(missing)add('purchase','Catering · '+stock.name,{stock:stock.id,qty:missing,received:0,
+          state:'Pendiente',supplier:'supplier1',event:subject.id,site:stock.site??'bodega'},id);
       }
     }
     for(const department of ['Eventos','Gastronomía','Recursos humanos','Compras','Limpieza','Contabilidad']){

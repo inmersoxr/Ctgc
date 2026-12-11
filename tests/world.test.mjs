@@ -283,6 +283,25 @@ test('asset care keeps procedure evidence and reopens the venue after inspection
   assert.equal(blocked(w,'golf'),false);
 });
 
+test('catering purchases only the shortage at the same stock location used by the kitchen',()=>{
+  let w=apply(seed(),'purchase','purchase',{stock:'fruit',qty:8},'base-stock',now);
+  w=apply(w,'purchase','receive',{id:'purchase-base-stock',qty:8},'receive-base',now);
+  w=apply(w,'purchase','transferStock',{stock:'fruit',site:'snack',qty:3},'stock-snack',now);
+  const local=stockAt(w,'fruit','snack');
+  const input={name:'Reunión CTGC',site:'salon',start:'2026-12-11T10:00:00-05:00',duration:120,
+    guests:8,budget:250,dish:'fruits',servings:4};
+  w=apply(w,'events','event',input,'local-catering',now);
+  const purchase=list(w,'purchase').find(item=>item.event==='event-local-catering');
+  assert.equal(purchase.stock,local.id);
+  assert.equal(purchase.site,'snack');
+  assert.equal(purchase.qty,1);
+  w=apply(w,'purchase','receive',{id:purchase.id,qty:1},'receive-local-catering',now);
+  w=apply(w,'food','catering',{id:'event-local-catering'},'local-catering-order',now);
+  w=apply(w,'kitchen','prepare',{id:'order-local-catering-order',line:'0'},'prepare-local-catering',now);
+  assert.equal(w.entities[local.id].qty,0);
+  assert.equal(w.entities.fruit.qty,5);
+});
+
 
 test('unit results count consumption and sale once after settling receivables',()=>{
   let w=apply(seed(),'member','order',{table:'mesa',lines:[{id:'steak',qty:1}]},'unit-order',now);
