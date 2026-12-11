@@ -10,6 +10,7 @@ on:
         options:
           - probe
           - import
+          - import-ephemeral
         default: probe
       probe_origin:
         description: Origen HTTPS temporal para la prueba de disponibilidad
@@ -70,3 +71,22 @@ jobs:
           node scripts/core-preflight.mjs
           node scripts/core-reference-import.mjs --apply
           node scripts/core-reference-import.mjs --apply
+      - name: Generate a one-run encryption key
+        if: inputs.mode == 'import-ephemeral'
+        run: |
+          umask 077
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/core-private.pem" 2>/dev/null
+          openssl pkey -in "$RUNNER_TEMP/core-private.pem" -pubout -out "$RUNNER_TEMP/core-public.pem"
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'import-ephemeral'
+        with:
+          name: core-public-key-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-public.pem
+          retention-days: 1
+          if-no-files-found: error
+      - name: Authenticate and import using the one-run credential
+        if: inputs.mode == 'import-ephemeral'
+        env:
+          CTGC_ENTITY_ORIGIN: ${{ inputs.probe_origin }}
+          CTGC_ENTITY_SPACE: ctgc
+        run: bash scripts/core-tunnel-handoff.sh
