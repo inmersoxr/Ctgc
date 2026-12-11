@@ -10,6 +10,7 @@ on:
         options:
           - probe
           - import
+          - nucleo
         default: probe
       probe_origin:
         description: Origen HTTPS temporal para la prueba de disponibilidad
@@ -37,14 +38,14 @@ jobs:
       - name: Check readiness, SQLite and the authentication boundary
         env:
           CTGC_TUNNEL_MODE: ${{ inputs.mode }}
-          CTGC_TUNNEL_ORIGIN: ${{ inputs.mode == 'import' && secrets.CTGC_ENTITY_ORIGIN || inputs.probe_origin }}
+          CTGC_TUNNEL_ORIGIN: ${{ inputs.mode != 'probe' && secrets.CTGC_ENTITY_ORIGIN || inputs.probe_origin }}
         run: |
           node --input-type=module <<'JS'
           try {
             const origin = process.env.CTGC_TUNNEL_ORIGIN;
-            const isImport = process.env.CTGC_TUNNEL_MODE === 'import';
+            const authenticated = process.env.CTGC_TUNNEL_MODE !== 'probe';
             if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/.test(origin ?? '')) {
-              throw new Error(isImport
+              throw new Error(authenticated
                 ? 'Configura el secreto CTGC_ENTITY_ORIGIN con el origen HTTPS de Cloudflare Quick Tunnel.'
                 : 'Introduce el origen HTTPS de Cloudflare Quick Tunnel.');
             }
@@ -93,3 +94,11 @@ jobs:
           node scripts/core-preflight.mjs
           node scripts/core-reference-import.mjs --apply
           node scripts/core-reference-import.mjs --apply
+      - name: Verify observations and the simulated Nucleo capability
+        if: inputs.mode == 'nucleo'
+        env:
+          CTGC_ENTITY_ORIGIN: ${{ secrets.CTGC_ENTITY_ORIGIN }}
+          CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
+          CTGC_ENTITY_NUCLEO_TOKEN: ${{ secrets.CTGC_ENTITY_NUCLEO_TOKEN }}
+          CTGC_ENTITY_SPACE: ctgc
+        run: node scripts/core-nucleo-check.mjs

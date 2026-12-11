@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {coreClient} from '../server/entity-core.mjs';
 import {importReferenceTopology} from '../server/core-scenario.mjs';
+import {verifySimulatedNucleo} from '../server/nucleo-check.mjs';
 
 const origin=new URL(process.env.CTGC_TEST_ORIGIN);
 assert.equal(origin.hostname,'127.0.0.1');
-const tokens={operator:process.env.CTGC_TEST_OPERATOR,reader:process.env.CTGC_TEST_READER,other:process.env.CTGC_TEST_OTHER};
+const tokens={operator:process.env.CTGC_TEST_OPERATOR,reader:process.env.CTGC_TEST_READER,other:process.env.CTGC_TEST_OTHER,nucleo:process.env.CTGC_TEST_NUCLEO};
 const observedAt=new Date().toISOString();
 
 async function request(method,path,body,expected=200,actor='operator'){
@@ -86,5 +87,10 @@ if(process.argv.includes('--after-restart')){
   assert.equal(invoked.simulated,true);
   assert.deepEqual(await request('POST','/v1/integrations/invocations',invocation),invoked);
   assert.equal((await request('GET',`/v1/entities/${camera}`)).state.occupied,true);
+  const verification=await verifySimulatedNucleo({
+    CTGC_ENTITY_ORIGIN:'https://127.0.0.1',CTGC_ENTITY_SPACE:'ctgc',
+    CTGC_ENTITY_TOKEN:tokens.operator,CTGC_ENTITY_NUCLEO_TOKEN:tokens.nucleo
+  },(url,options)=>fetch(new URL(url.pathname+url.search,origin),options));
+  assert.deepEqual(verification,{observation:true,invocation:true,simulated:true});
   console.log('Core real sin Scorpio: autenticación, aislamiento, 53 entidades, 36 relaciones, observación y capacidad simulada, con reintentos idempotentes.');
 }

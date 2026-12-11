@@ -15,17 +15,19 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def run(source, state):
-    tokens = {role: secrets.token_urlsafe(32) for role in ("operator", "reader", "other")}
+    tokens = {role: secrets.token_urlsafe(32) for role in ("operator", "reader", "other", "nucleo")}
     permissions = {
         "operator": ["core:read", "core:write", "context:read", "entityize:write", "registry:write",
                      "observe:write", "capability:invoke", "simulate:write"],
         "reader": ["core:read", "context:read"],
-        "other": ["core:read"]
+        "other": ["core:read"],
+        "nucleo": ["core:read", "core:write", "registry:read", "registry:write",
+                   "observe:read", "observe:write", "capability:invoke", "simulate:write"]
     }
     clients = {"spaces": ["ctgc", "other"], "clients": [
         {"space": "other" if role == "other" else "ctgc", "actor": role,
          "sha256": hashlib.sha256(token.encode()).hexdigest(), "permissions": permissions[role],
-         "sources": ["*"] if role == "operator" else []}
+         "sources": {"operator": ["*"], "nucleo": ["ctgc-demo/ctgc-temporary-observer"]}.get(role, [])}
         for role, token in tokens.items()
     ]}
     auth = state / "auth.json"
