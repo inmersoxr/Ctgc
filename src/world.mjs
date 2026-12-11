@@ -110,6 +110,28 @@ export const isSocial = site => site?.category==='Eventos'||['club','juegos'].in
 export const isSport = site => ['Deportes','Golf','Hípica','Bienestar'].includes(site?.category);
 export const memberCard = id => 'CTGC-'+String(id).toUpperCase();
 export const blocked = (w,id) => list(w,'task').some(t=>t.site===id&&t.blocking&&t.state!=='Cerrada');
+const overlaps=(entry,start,end,ignore)=>entry&&entry.id!==ignore&&entry.state!=='Cancelada'&&entry.start<end&&start<entry.end;
+const reserved=(world,site,start,end,ignore)=>list(world,'reservation').some(entry=>entry.site===site&&overlaps(entry,start,end,ignore));
+function memberHasConflict(world,person,start,end,ignore){
+  const records=['reservation','dining','tee'].flatMap(type=>list(world,type));
+  if(records.some(entry=>(entry.member===person||entry.participants?.includes(person))&&overlaps(entry,start,end,ignore)))return true;
+  return list(world,'enrollment').some(entry=>entry.member===person&&overlaps(world.entities[entry.session],start,end,ignore))||
+    list(world,'teeInvite').some(entry=>entry.member===person&&entry.state==='Aceptada'&&overlaps(world.entities[entry.tee],start,end,ignore));
+}
+const alternativeGroups=[['tenis','cubierta'],['club','salon']];
+export function reservationAlternatives(world,reservation,now=Date.now()){
+  if(reservation?.type!=='reservation'||reservation.state!=='Afectada'||reservation.event||reservation.session||reservation.start<now)return [];
+  const duration=reservation.end-reservation.start;
+  const sites=alternativeGroups.find(group=>group.includes(reservation.site))??[];
+  const localDay=instant=>Math.floor((instant-5*3600000)/86400000);
+  return [0,30,60,90,120].flatMap(offset=>{
+    const start=reservation.start+offset*60000,end=start+duration;
+    if(localDay(start)!==localDay(reservation.start)||memberHasConflict(world,reservation.member??'m1',start,end,reservation.id))return [];
+    return sites.filter(site=>site!==reservation.site&&world.entities[site]?.capacity>=(reservation.guests??1)&&
+      !blocked(world,site)&&!reserved(world,site,start,end,reservation.id))
+      .map(site=>({site,start,duration:duration/60000}));
+  }).slice(0,3);
+}
 export function stockAt(world,id,site) {
   const stock=world.entities[id];
   if(!stock||stock.type!=='stock')return null;
@@ -152,7 +174,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(Number.isFinite(start),'Selecciona una fecha y hora.');
     check(!blocked(w,site.id),'Instalación bloqueada.');
     check(!input.guests||qty(input.guests,500)<=site.capacity,'El grupo supera el aforo referencial de la instalación.');
-    check(!list(w,'reservation').some(r=>r.id!==ignore&&r.site===site.id&&r.state!=='Cancelada'&&r.start<end&&start<r.end),'Existe una reserva incompatible.');
+    check(!reserved(w,site.id,start,end,ignore),'Existe una reserva incompatible.');
     return {site:site.id,start,end,state:'Confirmada',guests:input.guests?qty(input.guests,500):1};
   };
   const memberId=context.memberId;
@@ -182,13 +204,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       if(booking.member)add('notice','Disponibilidad restablecida',{member:booking.member,site,source:booking.id,state:'Aviso'},booking.id);
     }
   };
-  const memberConflict=(person,start,end,ignore)=>{
-    const records=['reservation','dining','tee'].flatMap(type=>list(w,type));
-    const active=e=>e.id!==ignore&&e.state!=='Cancelada'&&e.start<end&&start<e.end;
-    if(records.some(e=>(e.member===person||e.participants?.includes(person))&&active(e)))return true;
-    return list(w,'enrollment').filter(e=>e.member===person).some(e=>active(w.entities[e.session]))||
-      list(w,'teeInvite').filter(e=>e.member===person&&e.state==='Aceptada').some(e=>active(w.entities[e.tee]));
-  };
+  const memberConflict=(person,start,end,ignore)=>memberHasConflict(w,person,start,end,ignore);
   let subject;
   if(action==='reserve'){
     const time=booking();
@@ -284,6 +300,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(role==='events'?isSocial(site):role==='sports'?isSport(site):true,'Reserva de otra área.');
     check(subject.state!=='Cancelada','Reserva cancelada.');
     if(action==='reschedule'){
+      if(data.affectedSite)check(subject.state==='Afectada'&&subject.site===data.affectedSite,'La reserva afectada cambió. Revisa las opciones vigentes.');
       const time=booking(subject.id);
       check(!subject.member||!memberConflict(subject.member,time.start,time.end,subject.id),'Ese participante tiene otra actividad en el mismo horario.');
       Object.assign(subject,time,{name:data.label||subject.name});

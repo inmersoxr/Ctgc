@@ -1,7 +1,7 @@
 import React,{createContext,useContext,useEffect,useRef,useState,lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
-import {acceptedGolfGuests,blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,operationalSchedule,participantsFor,roles} from './world.mjs';
+import {acceptedGolfGuests,blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,operationalSchedule,participantsFor,reservationAlternatives,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
 import {assignParticipant,chooseScenario,clearDemoKey,connected,guestTableId,hasDemoKey,inspectCore,inviteParticipant,listParticipants,openDemo,practice,readDemo,restorePractice,revokeParticipant,switchParticipant,writeDemo} from './shared-demo.mjs';
 import AppMenu from './AppMenu.jsx';
@@ -193,6 +193,7 @@ function SportsActivities({w,role,run}) {
 }
 function FamilyAgenda({w,run,onDining}) {
   const [editing,setEditing]=useState(null);
+  const [affectedId,setAffectedId]=useState(null);
   const memberId=useContext(MemberContext);
   const participants=participantsFor(w,memberId);
   const scope=new Set(participants.map(e=>e.id));
@@ -217,7 +218,14 @@ function FamilyAgenda({w,run,onDining}) {
         {e.type==='dining'&&e.member===memberId&&['Confirmada','Llegó'].includes(e.state)&&<button className="primary" onClick={()=>onDining(e)}>Abrir mi carta</button>}
       </>}/>
     </Card>
-    <Records w={w} type="notice" title="Avisos de tu agenda" filter={e=>scope.has(e.member)}/>
+    <Records w={w} type="notice" title="Avisos de tu agenda" filter={e=>scope.has(e.member)} actions={notice=>{
+      const reservation=w.entities[notice.source];
+      return notice.name==='Reserva afectada por una intervención'&&reservation?.type==='reservation'&&
+        reservation.state==='Afectada'&&!reservation.event&&!reservation.session&&
+        <button className="outline" onClick={()=>setAffectedId(reservation.id)}>Ver alternativas</button>;
+    }}/>
+    {w.entities[affectedId]?.state==='Afectada'&&<ReservationAlternatives w={w} reservation={w.entities[affectedId]}
+      close={()=>setAffectedId(null)} run={run}/>}
     <Card title="Salida de golf" icon={Flag}>
       <Form label="Reservar salida" onSubmit={(d,fields)=>run('tee',{start:ecuadorTime(d.start),invited:fields.getAll('tee-invite')})}>
         <Field name="start" label="Hora de salida" type="datetime-local" defaultValue={future().slice(0,11)+'11:00'}/>
@@ -230,6 +238,22 @@ function FamilyAgenda({w,run,onDining}) {
         reservation={w.entities[editing]} close={()=>setEditing(null)}/>
     </Card>
   </div>;
+}
+
+function ReservationAlternatives({w,reservation,close,run}) {
+  const options=(reservation.alternatives??reservationAlternatives(w,reservation)).map(option=>({
+    ...option,id:option.site+'-'+option.start
+  }));
+  return <Card title="Alternativas para la reserva" icon={CalendarDays}
+    action={<button className="icon" aria-label="Cerrar alternativas" onClick={close}><X size={17}/></button>}>
+    <Rows data={options} empty="No hay una instalación equivalente disponible en el horario cercano." render={option=><>
+      <div className="row-main"><b>{w.entities[option.site]?.name}</b><small>{dates.format(option.start)} · {option.duration} min</small></div>
+      <button className="outline" onClick={()=>run('reschedule',{
+        id:reservation.id,affectedSite:reservation.site,site:option.site,start:new Date(option.start).toISOString(),
+        duration:option.duration,guests:reservation.guests??1
+      }).then(done=>{if(done)close();})}>Cambiar reserva</button>
+    </>}/>
+  </Card>;
 }
 
 function DiningForm({w,run,restaurants,participants,memberId,reservation,close}) {

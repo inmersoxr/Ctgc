@@ -1,9 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {financialResults} from '../src/financial-report.mjs';
-import {apply,blocked,dishAvailable,eventOutcome,list,operationalSchedule,seed,stockAt,stockAvailable} from '../src/world.mjs';
+import {apply,blocked,dishAvailable,eventOutcome,list,operationalSchedule,reservationAlternatives,seed,stockAt,stockAvailable} from '../src/world.mjs';
 
 const now='2026-12-10T14:00:00Z';
+
+test('an alternative only moves the same reservation if the slot remains free',()=>{
+  const input={site:'tenis',start:'2026-12-11T10:00:00-05:00',duration:60,participant:'m2'};
+  let w=apply(seed(),'member','reserve',input,'court',now);
+  w=apply(w,'maintenance','task',{site:'tenis',name:'Revisión de superficie',blocking:true},'closure',now);
+  const id='reservation-court';
+  const first=reservationAlternatives(w,w.entities[id],Date.parse(now))[0];
+  assert.equal(first.site,'cubierta');
+  const proposed={id,affectedSite:'tenis',...first};
+  w=apply(w,'sports','reserve',first,'competing-court',now);
+  assert.throws(()=>apply(w,'member','reschedule',proposed,'lost-slot',now),/incompatible/);
+  const available=reservationAlternatives(w,w.entities[id],Date.parse(now))[0];
+  assert.equal(available.start,first.start+3600000);
+  w=apply(w,'member','reschedule',{...proposed,...available},'move-court',now);
+  assert.equal(w.entities[id].site,'cubierta');
+  assert.equal(w.entities[id].member,'m2');
+  assert.throws(()=>apply(w,'member','reschedule',proposed,'stale-option',now),/reserva afectada cambió/);
+});
 
 test('a reservation conflicts, becomes affected, and can be canceled after reopening',()=>{
   const input={site:'tenis',start:'2026-12-11T10:00:00-05:00',duration:60};

@@ -1,4 +1,4 @@
-import {blocked,dishAvailable,list,participantsFor} from '../src/world.mjs';
+import {blocked,dishAvailable,list,participantsFor,reservationAlternatives} from '../src/world.mjs';
 
 const publicSite = site => ['Deportes','Golf','Hípica','Bienestar','Gastronomía','Eventos'].includes(site?.category)||
   ['club','juegos'].includes(site?.id);
@@ -52,7 +52,8 @@ export function memberWorld(world,memberId) {
     }
     if(type==='agreement'||type==='academy'||classes.includes(entity))put(entity);
     if(personalTypes.has(type)&&personal(entity)){
-      if(type==='dining'&&entity.member!==memberId)put({...entity,participants:entity.participants?.filter(id=>familiar.has(id))});
+      if(type==='reservation'&&entity.state==='Afectada')put({...entity,alternatives:reservationAlternatives(world,entity)});
+      else if(type==='dining'&&entity.member!==memberId)put({...entity,participants:entity.participants?.filter(id=>familiar.has(id))});
       else put(entity);
     }
     if(type==='tee'&&(personal(entity)||teeIds.has(id)))put(entity);

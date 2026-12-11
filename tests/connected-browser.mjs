@@ -390,6 +390,36 @@ try {
   assert.equal(familyWorld.entities[familyWorld.events[0].subject].member,'m2');
   assert.equal(familyWorld.entities['m-juan'].balance,undefined);
   assert.equal(familyWorld.entities['cam-tenis'],undefined);
+  const familyReservationId=familyWorld.events[0].subject;
+  assert.equal((await scopedAction(trainer,'sports','reserve',{
+    site:'cubierta',start:'2027-07-16T10:00:00-05:00',duration:60
+  })).status,200);
+  const blockedCourt=await action('maintenance','task',{site:'tenis',name:'Inspección de superficie',blocking:true});
+  assert.equal(blockedCourt.status,200);
+  const blockedCourtTask=(await blockedCourt.json()).world.events[0].subject;
+  const affectedFamily=(await (await scopedRequest(ortega)).json()).world.entities[familyReservationId];
+  assert.equal(affectedFamily.state,'Afectada');
+  const nextCourt=affectedFamily.alternatives[0];
+  assert.equal(nextCourt.site,'cubierta');
+  assert.equal(nextCourt.start,Date.parse('2027-07-16T11:00:00-05:00'));
+  const replacement={id:familyReservationId,affectedSite:'tenis',site:nextCourt.site,start:new Date(nextCourt.start).toISOString(),duration:nextCourt.duration};
+  assert.equal((await scopedAction(salazar,'member','reschedule',replacement)).status,409);
+  const bookingPage=await (await browser.newContext(devices['Pixel 7'])).newPage();
+  await bookingPage.goto(frontend);
+  await bookingPage.getByLabel('Código de la demostración').fill(ortega.key);
+  await bookingPage.getByRole('button',{name:'Entrar',exact:true}).click();
+  await bookingPage.getByRole('button',{name:'Ver alternativas',exact:true}).click();
+  const alternatives=bookingPage.locator('[data-section="Alternativas para la reserva"]');
+  await alternatives.getByText('Tenis cubierto',{exact:true}).first().waitFor();
+  await alternatives.getByRole('button',{name:'Cambiar reserva',exact:true}).first().click();
+  await bookingPage.getByText('Reserva de socio · Tenis cubierto',{exact:true}).waitFor();
+  await bookingPage.context().close();
+  assert.equal((await scopedAction(ortega,'member','reschedule',replacement)).status,409);
+  for(let step=0;step<3;step++)assert.equal((await action('maintenance','advance',{id:blockedCourtTask})).status,200);
+  const rescheduledFamily=(await (await scopedRequest(ortega)).json()).world.entities[familyReservationId];
+  assert.equal(rescheduledFamily.site,'cubierta');
+  assert.equal(rescheduledFamily.member,'m2');
+  assert.equal(rescheduledFamily.state,'Confirmada');
   const enrollment=await scopedAction(ortega,'member','enroll',{id:lesson,participant:'m2'});
   assert.equal(enrollment.status,200);
   const attendance=(await enrollment.json()).world.events[0].subject;
