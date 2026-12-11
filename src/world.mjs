@@ -111,11 +111,11 @@ export const stockAvailable = (w,id) => (w.entities[id]?.qty??0) - list(w,'order
   .reduce((n,l)=>n+(l.state==='Pendiente'?(l.recipe[id]||0)*l.qty:0),0);
 export const dishAvailable = (w,d) => d.available ?? (!d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,stockAt(w,id,d.site)?.id)>=qty));
 const gates = {
-  reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'], attend:['sports'],
+  reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], rescheduleDining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'], attend:['sports'],
   invite:['member','membership'], access:['security'], order:['member','waiter'], table:['waiter'],
   modify:['waiter'], service:['member'], serve:['waiter'], releaseOrder:['kitchen'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
   purchase:['purchase'], receive:['purchase'], approvePurchase:['finance','manager'], transferStock:['purchase'], supplier:['purchase'], task:['maintenance','ops','cleaning'], serviceAsset:['maintenance'],
-  advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'], weddingRequest:['member'], quoteWedding:['events'], acceptWedding:['member'],
+  advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'], eventGuest:['events'], eventTask:['events'], weddingRequest:['member'], quoteWedding:['events'], acceptWedding:['member'],
   staff:['hr'], scheduleShift:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], newUnit:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
 };
 const check=(ok,message)=>{if(!ok)throw Error(message)};
@@ -173,7 +173,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   const memberConflict=(person,start,end,ignore)=>{
     const records=['reservation','dining','tee'].flatMap(type=>list(w,type));
     const active=e=>e.id!==ignore&&e.state!=='Cancelada'&&e.start<end&&start<e.end;
-    if(records.some(e=>e.member===person&&active(e)))return true;
+    if(records.some(e=>(e.member===person||e.participants?.includes(person))&&active(e)))return true;
     return list(w,'enrollment').filter(e=>e.member===person).some(e=>active(w.entities[e.session]))||
       list(w,'teeInvite').filter(e=>e.member===person&&e.state==='Aceptada').some(e=>active(w.entities[e.tee]));
   };
@@ -211,18 +211,31 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     if(data.state==='Rechazada')tee.guests--;
     subject.state=data.state;
   }
-  if(action==='dining'){
-    const site=get(data.site,'site');
-    const start=Date.parse(data.start);
-    const guests=qty(data.guests,30);
+  if(['dining','rescheduleDining'].includes(action)){
+    const existing=action==='rescheduleDining'?get(data.id,'dining'):null;
+    if(existing)check(existing.member===memberId&&['Confirmada','Afectada'].includes(existing.state),'Reserva fuera de tu cuenta o estado.');
+    const site=get(existing?.site??data.site,'site');
+    const start=Date.parse(data.start),guests=qty(data.guests,30);
     const end=start+qty(data.duration,240)*60000;
     check(Number.isFinite(start),'Selecciona una hora de servicio.');
     check(!blocked(w,site.id),'El establecimiento está bloqueado.');
+    const guestsSelected=[...new Set([memberId,...(Array.isArray(data.participants)?data.participants:existing?.participants??[])])];
+    check(guestsSelected.length<=guests&&guestsSelected.every(id=>allowedPeople.includes(id)),
+      'Los comensales deben pertenecer a tu familia y caber en la mesa.');
     const tables=list(w,'table').filter(t=>t.site===site.id&&(t.capacity??4)>=guests);
-    const table=tables.find(t=>!list(w,'dining').some(r=>r.table===t.id&&r.state!=='Cancelada'&&r.start<end&&start<r.end));
+    const table=tables.find(t=>!list(w,'dining').some(r=>r.id!==existing?.id&&r.table===t.id&&r.state!=='Cancelada'&&r.start<end&&start<r.end));
     check(table,'No hay mesa disponible para ese grupo y horario.');
-    check(!memberConflict(memberId,start,end),'Ya tienes otra actividad en ese horario.');
-    subject=add('dining','Reserva de mesa',{site:site.id,table:table.id,member:memberId,start,end,guests,state:'Confirmada'});
+    check(!guestsSelected.some(id=>memberConflict(id,start,end,existing?.id)),'Un comensal ya tiene otra actividad en ese horario.');
+    const details={site:site.id,table:table.id,member:memberId,start,end,guests,participants:guestsSelected,state:'Confirmada'};
+    if(existing){
+      const orders=list(w,'order').filter(order=>order.dining===existing.id&&order.state!=='Cancelado');
+      check(orders.every(order=>order.state==='Programado'),'Coordina con el restaurante antes de mover un pedido en preparación.');
+      for(const order of orders){
+        order.serviceAt=start;
+        order.table=table.id;
+      }
+      subject=Object.assign(existing,details);
+    }else subject=add('dining','Reserva de mesa',details);
   }
   if(action==='cancelAgenda'){
     subject=w.entities[data.id];
@@ -285,19 +298,41 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     subject.attendanceAt=now;
   }
   if(action==='invite') subject=add('invite',text(data.name),{state:'Invitado',code:key.slice(0,8).toUpperCase(),member:role==='member'?memberId:undefined});
+  if(action==='eventGuest'){
+    const event=get(data.id,'event'),name=text(data.name);
+    check(event.state!=='Cerrado','El evento ya está cerrado.');
+    const guests=list(w,'invite').filter(invite=>invite.event===event.id);
+    check(guests.length<event.guests,'El listado de invitados llegó al aforo reservado.');
+    check(!guests.some(invite=>invite.name.toLowerCase()===name.toLowerCase()),'Ya existe un invitado con ese nombre para el evento.');
+    subject=add('invite',name,{event:event.id,site:event.site,gate:'entrada',state:'Invitado',code:key.slice(0,8).toUpperCase()});
+  }
+  if(action==='eventTask'){
+    const event=get(data.id,'event');
+    check(event.state!=='Cerrado','El evento ya está cerrado.');
+    check(['Eventos','Seguridad','Limpieza','Mantenimiento'].includes(data.department),'Equipo no disponible para esta tarea.');
+    check(['Montaje','Logística','Inspección','Accesos'].includes(data.procedure),'Selecciona un procedimiento de evento.');
+    subject=add('task',text(data.name),{event:event.id,site:event.site,department:data.department,
+      procedure:data.procedure,state:'Pendiente',blocking:false});
+  }
   if(action==='access'){
     const code=String(data.code??'').trim().toUpperCase();
     const invite=w.entities[data.id]??list(w,'invite').find(e=>e.code===code);
     const member=code&&list(w,'member').find(e=>memberCard(e.id)===code);
     check(invite?.type==='invite'||member,'Código de invitación o carnet no encontrado.');
+    check(!data.direction||['entrada','salida'].includes(data.direction),'Selecciona entrada o salida.');
     if(member){
       check(member.state==='Activa','Membresía inactiva.');
       const last=list(w,'access').filter(e=>e.member===member.id).at(-1);
-      subject=add('access',member.name,{state:last?.state==='Dentro'?'Salió':'Dentro',site:'entrada',member:member.id,at:now});
+      const direction=last?.state==='Dentro'?'salida':'entrada';
+      check(!data.direction||data.direction===direction,'El carnet ya registra ese movimiento.');
+      subject=add('access',member.name,{state:direction==='entrada'?'Dentro':'Salió',site:'entrada',member:member.id,at:now});
     }else{
       check(invite.state!=='Salió','Visita ya finalizada.');
-      invite.state=invite.state==='Invitado'?'Dentro':'Salió';
-      add('access',invite.name,{state:invite.state,site:'entrada',invite:invite.id,at:now});
+      const direction=invite.state==='Invitado'?'entrada':'salida';
+      check(!data.direction||data.direction===direction,'La invitación ya registra ese movimiento.');
+      if(invite.event&&direction==='entrada')check(get(invite.event,'event').state!=='Cerrado','El evento ya cerró el ingreso.');
+      invite.state=direction==='entrada'?'Dentro':'Salió';
+      add('access',invite.name,{state:invite.state,site:'entrada',invite:invite.id,event:invite.event,at:now});
       subject=invite;
     }
   }

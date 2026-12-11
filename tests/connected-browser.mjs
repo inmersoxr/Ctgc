@@ -48,6 +48,19 @@ const worker = new Miniflare(convertV4MiniflareOptions({
       return Response.json({entities:batch.entities.map(e=>e.key),
         relations:batch.relations.map((_,i)=>'relation-'+i)},{status:201});
     }
+    if (url.pathname.endsWith('/graph')) {
+      const id=decodeURIComponent(url.pathname.split('/')[3]);
+      const nodes=new Map();
+      const edges=new Map();
+      for(const batch of delivered){
+        for(const entity of batch.entities)nodes.set(entity.key,{id:entity.key,type:entity.type,attributes:entity.attributes});
+        for(const {source,target,type} of batch.relations){
+          if(source.key!==id&&target.key!==id)continue;
+          edges.set(JSON.stringify([source,target,type]),{type,source_id:source.key,target_id:target.key});
+        }
+      }
+      return Response.json({nodes:[...nodes.values()],edges:[...edges.values()]});
+    }
     return new Response(null,{status:404});
   }
 }));
@@ -254,6 +267,23 @@ try {
   const contracted=await perform('member','acceptWedding',{id:requestId},member);
   const eventId=contracted.events[0].subject;
   const eventRecords=Object.values(contracted.entities).filter(entity=>entity.event===eventId);
+  const attendee=await scopedAction(venueStaff,'events','eventGuest',{id:eventId,name:'Invitado de matrimonio'});
+  assert.equal(attendee.status,200);
+  const attendeeWorld=(await attendee.json()).world;
+  const attendeeId=attendeeWorld.events[0].subject;
+  const accessCode=attendeeWorld.entities[attendeeId].code;
+  const guard=await scopedActor('Guardia de recepción','spatial-unit','security');
+  assert.equal((await scopedAction(guard,'security','access',{code:accessCode,direction:'entrada'})).status,200);
+  assert.equal((await scopedAction(guard,'security','access',{code:accessCode,direction:'entrada'})).status,409);
+  assert.equal((await scopedAction(guard,'security','access',{code:accessCode,direction:'salida'})).status,200);
+  const setup=await scopedAction(venueStaff,'events','eventTask',{
+    id:eventId,name:'Montaje del salón',department:'Eventos',procedure:'Montaje'
+  });
+  assert.equal(setup.status,200);
+  const setupWorld=(await setup.json()).world;
+  const setupId=setupWorld.events[0].subject;
+  eventRecords.push(setupWorld.entities[setupId]);
+
   const purchase=eventRecords.find(entity=>entity.type==='purchase');
   const concurrentReceipts=await Promise.all([action('purchase','receive',{id:purchase.id,qty:purchase.qty}),
     action('purchase','receive',{id:purchase.id,qty:purchase.qty})]);
@@ -349,6 +379,32 @@ try {
   assert.equal(Object.values(own.entities).filter(entity=>entity.type==='teeInvite').length,1);
   assert.equal(Object.values(own.entities).find(entity=>entity.type==='reservation'&&entity.member==='m2'),undefined);
   assert.equal((await scopedAction(salazar,'member','teeReply',{id:invite.id,state:'Aceptada'})).status,200);
+  const lunch=await scopedAction(ortega,'member','dining',{
+    site:'hoyo',start:'2027-07-16T13:00:00-05:00',duration:90,guests:3
+  });
+  assert.equal(lunch.status,200);
+  const lunchWorld=(await lunch.json()).world;
+  const meal=lunchWorld.entities[lunchWorld.events[0].subject];
+  const dinner=await scopedAction(ortega,'member','dining',{
+    site:'snack',start:'2027-07-16T19:30:00-05:00',duration:90,guests:3,participants:['m2']
+  });
+  assert.equal(dinner.status,200);
+  const dinnerWorld=(await dinner.json()).world;
+  assert.deepEqual(dinnerWorld.entities[dinnerWorld.events[0].subject].participants,['m1','m2']);
+  const preset={table:meal.table,dining:meal.id,lines:[{id:'steak',qty:1,note:'Sin sal'}]};
+  assert.equal((await scopedAction(salazar,'member','order',preset)).status,409);
+  const planned=await scopedAction(ortega,'member','order',preset);
+  assert.equal(planned.status,200);
+  const plannedWorld=(await planned.json()).world;
+  const order=plannedWorld.entities[plannedWorld.events[0].subject];
+  assert.equal(order.state,'Programado');
+  assert.equal(order.serviceAt,meal.start);
+  const moved=await scopedAction(ortega,'member','rescheduleDining',{
+    id:meal.id,start:'2027-07-16T13:15:00-05:00',duration:90,guests:3
+  });
+  assert.equal(moved.status,200);
+  assert.equal((await moved.json()).world.entities[order.id].serviceAt,Date.parse('2027-07-16T13:15:00-05:00'));
+
   const memberOnly=await scopedAction(salazar,'pos','pay',{id:orderId,method:'Efectivo'});
   assert.equal(memberOnly.status,403);
   const memberPage=await (await browser.newContext()).newPage();
@@ -427,6 +483,14 @@ try {
   }
   assert.equal(pending,0,'Las operaciones deben salir de la cola al quedar confirmadas en Core.');
   assert.equal(exercisePending,0,'Core también debe confirmar las proyecciones aisladas de la práctica.');
+  const graphPath='/api/demo/core/graph/'+orderId;
+  assert.equal((await request(graphPath,{headers:guestHeaders})).status,403);
+  assert.equal((await request(graphPath+'?scenario=practice',{headers})).status,404);
+  const graph=await request(graphPath,{headers});
+  assert.equal(graph.status,200);
+  const proof=await graph.json();
+  assert.ok(Number.isFinite(Date.parse(proof.confirmedAt)));
+  assert.ok(proof.relationships.some(edge=>edge.type==='for_table'&&edge.name===root.world.entities.mesa.name));
   if(testRetry){
     assert.equal(attempts.get(failedBatch),2,'Se reintentó el mismo lote.');
     assert.equal(delivered.filter(batch=>batch.request_id===failedBatch).length,1,'El lote solo se confirmó una vez.');

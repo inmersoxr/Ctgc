@@ -227,7 +227,7 @@ const operationalTypes = {
   maintenance:['organization','site','task','staff','asset','observation','assetLog'],
   security:['organization','site','camera','sensor','observation','task'],
   purchase:['organization','site','stock','supplier','purchase','transfer','movement','task'],
-  events:['organization','site','event','eventRequest','reservation','task'],
+  events:['organization','site','event','eventRequest','reservation','task','invite'],
   membership:['organization'],
   ops:['organization','site','reservation','session','tee','dining','event','task','asset','observation','staff']
 };
@@ -249,6 +249,9 @@ export function participantWorld(world,actor) {
     const events=new Set(visible.filter(entity=>entity.type==='event').map(entity=>entity.id));
     visible.push(...['entry','movement'].flatMap(type=>list(world,type)).filter(entity=>events.has(entity.event)));
     for(const dish of list(world,'dish'))if(!dish.paused)visible.push({id:dish.id,type:'dish',name:dish.name,site:dish.site,price:dish.price});
+  }
+  if(actor.role==='security'&&entityWithinOrganization(world.entities,world.entities.entrada,actor.unit)){
+    visible.push(...list(world,'invite'),...list(world,'access').filter(entry=>entry.site==='entrada'));
   }
   if(actor.role==='membership'){
     visible.push(...['member','family','agreement','invite'].flatMap(type=>list(world,type)));
@@ -279,7 +282,7 @@ const actionTypes = {
   maintenance:{advance:'task',serviceAsset:'asset'},
   security:{confirm:'observation',advance:'task'},
   purchase:{receive:'purchase',advance:'task'},
-  events:{advance:'task',eventClose:'event',cancel:'reservation',reschedule:'reservation'},
+  events:{advance:'task',eventClose:'event',eventGuest:'event',eventTask:'event',cancel:'reservation',reschedule:'reservation'},
   ops:{advance:'task'}
 };
 
@@ -306,6 +309,7 @@ export function participantCanAct(world,actor,role,action,data) {
   if (role==='waiter' && action==='order') return !data.member&&!data.dining&&matches(data.table,'table')&&
     Array.isArray(data.lines)&&data.lines.every(line=>matches(line?.id,'dish'));
   if (role==='food' && action==='advance') return matches(data.id,'task');
+  if (role==='security' && action==='access') return matches('entrada','site');
   if (role==='security' && action==='observe') return matches(data.camera,'camera')||matches(data.camera,'sensor');
   if (role==='purchase'&&action==='supplier') return true;
   if (role==='purchase'&&action==='purchase') return matches(data.stock,'stock') &&

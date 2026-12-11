@@ -1,4 +1,4 @@
-import React,{useEffect,useRef} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {ArrowLeft, ChevronRight, Clock3, Link2, MapPin, X} from 'lucide-react';
 import {canInspect,entityTypes,relations,spatialAnchor} from './entityGraph.mjs';
 import {money,roles} from './world.mjs';
@@ -19,10 +19,21 @@ export function RelationshipList({w,id,role,onOpen,memberId}) {
   </div>;
 }
 
-export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClose,onMap}) {
+export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClose,onMap,coreLookup}) {
   const ref=useRef(null);
   const id=stack.at(-1);
   const entity=w.entities[id];
+  const [reading,setReading]=useState(null);
+  const readCore=async()=>{
+    setReading({id,pending:true});
+    try{
+      const proof=await coreLookup(id);
+      setReading(current=>current?.id===id?{id,proof}:current);
+    }catch(error){
+      setReading(current=>current?.id===id?{id,error:error.message}:current);
+    }
+  };
+  const status=reading?.id===id?reading:null;
   useEffect(()=>{
     const dialog=ref.current;
     dialog.showModal();
@@ -51,6 +62,13 @@ export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClo
       {where&&onMap&&role!=='member'&&<button className="outline" onClick={()=>onMap(where)}><MapPin size={16}/> Localizar en 3D</button>}
       <h3>Entidades relacionadas</h3>
       <RelationshipList {...{w,id,role,onOpen,memberId}}/>
+      {coreLookup&&<div className="site-info">
+        <button className="outline" disabled={status?.pending} onClick={readCore}>Comprobar en Entity Core</button>
+        {status?.error&&<p role="status">{status.error}</p>}
+        {status?.proof&&<div aria-live="polite"><small>Confirmada por Core · {date.format(new Date(status.proof.confirmedAt))}</small>
+          <ul>{status.proof.relationships.map((edge,index)=><li key={index}>{edge.type} · {edge.name}</li>)}</ul>
+        </div>}
+      </div>}
       <h3><Clock3 size={16}/> Historial</h3>
       {history.length?<ol className="entity-history">{history.map(e=><li key={e.id}><b>{e.action}</b><span>{roles[e.role]} · {date.format(new Date(e.at))}</span></li>)}</ol>:<p className="empty">Sin actividad registrada para esta entidad.</p>}
     </div>}

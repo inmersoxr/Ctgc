@@ -4,7 +4,7 @@ import {addOrganizationSeed} from '../src/organization.mjs';
 import {addRestaurantCatalog} from '../src/restaurant-catalog.mjs';
 import {coreClient} from './entity-core.mjs';
 import {operationBatch} from './demo-projection.mjs';
-import {queueProjection} from './queue-projection.mjs';
+import {projectionNamespace,queueProjection} from './queue-projection.mjs';
 import {findParticipant,grantRequest,installParticipantAccess,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
 import {findTableAccess,installTableAccess,issueTableAccess,tableCanAct,tableRoute,tableWorld} from './table-access.mjs';
 
@@ -45,8 +45,9 @@ async function route(request,env) {
   const path=url.pathname;
   const practice=url.searchParams.get('scenario')==='practice';
   const table = tableRoute.test(path);
+  const coreGraph=/^\/api\/demo\/core\/graph\/[a-zA-Z0-9:-]+$/.test(path);
   const participant = /^\/api\/demo\/participants(?:\/(?:invite|accept|revoke|assign|switch))?$/.test(path);
-  if (!table && !participant && !['/api/demo','/api/demo/actions','/api/demo/core','/api/demo/reset'].includes(path)) return fail('Ruta inexistente.',404);
+  if (!table && !participant && !coreGraph && !['/api/demo','/api/demo/actions','/api/demo/core','/api/demo/reset'].includes(path)) return fail('Ruta inexistente.',404);
   if (request.method === 'OPTIONS') return new Response(null,{status:204});
   const method = table || path.endsWith('/reset') || path.endsWith('/actions') || (participant && !path.endsWith('/participants')) ? 'POST' : 'GET';
   if (request.method !== method) return fail('Método no permitido.',405);
@@ -66,7 +67,9 @@ export class ClubDemo extends DurableObject {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS world (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, command TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS practice_state (id INTEGER PRIMARY KEY, generation TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS practice_state (id INTEGER PRIMARY KEY, generation TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS core_references(namespace TEXT NOT NULL, external_id TEXT NOT NULL,
+        core_id TEXT NOT NULL, confirmed_at TEXT NOT NULL, PRIMARY KEY(namespace,external_id));`);
     installTableAccess(this.sql);
     installParticipantAccess(this.sql);
   }
@@ -113,6 +116,28 @@ export class ClubDemo extends DurableObject {
     });
   }
 
+  async confirmedGraph(key,presenter) {
+    if(!presenter)return fail('La consulta de Core está reservada para la administración.',403);
+    const world=this.snapshot();
+    const entity=Object.hasOwn(world.entities,key)?world.entities[key]:null;
+    if(!entity)return fail('La entidad no está disponible en este escenario.',404);
+    const namespace=projectionNamespace('ctgc:'+entity.type,world.generation);
+    const reference=this.sql.exec('SELECT core_id,confirmed_at FROM core_references WHERE namespace=? AND external_id=?',
+      namespace,key).toArray()[0];
+    if(!reference)return fail('El Worker aún no tiene un acuse de Core para esta entidad.',404);
+    try{
+      const graph=await coreClient(this.env).graph(reference.core_id);
+      if(!graph.nodes?.some(node=>node.id===reference.core_id))return fail('Core no devolvió la entidad solicitada.',503);
+      const nodes=new Map(graph.nodes.map(node=>[node.id,node.attributes?.name??node.type]));
+      const relationships=graph.edges.filter(edge=>edge.source_id===reference.core_id||edge.target_id===reference.core_id)
+        .map(edge=>({type:edge.type,name:nodes.get(edge.source_id===reference.core_id?edge.target_id:edge.source_id)}))
+        .filter(edge=>typeof edge.name==='string');
+      return json({confirmedAt:reference.confirmed_at,relationships});
+    }catch{
+      return fail('Core no está disponible para comprobar las relaciones ahora.',503);
+    }
+  }
+
   async fetch(request) {
     const url=new URL(request.url);
     const path=url.pathname;
@@ -138,6 +163,7 @@ export class ClubDemo extends DurableObject {
       if ((presenter||participant?.role==='manager')&&request.method==='POST'&&!path.endsWith('/switch')) await this.scheduleOutbox();
       return grantRequest(this.storage,this.snapshot(),request,path,presenter,participant);
     }
+    if (path.startsWith('/api/demo/core/graph/')) return this.confirmedGraph(path.split('/').at(-1),presenter);
     if (path === '/api/demo/core') {
       if (!presenter) return fail('Esta consulta está reservada para la administración.',403);
       try {
@@ -198,12 +224,20 @@ export class ClubDemo extends DurableObject {
     for (let i=0;i<12;i++) {
       const row = this.sql.exec('SELECT seq,payload FROM outbox ORDER BY seq LIMIT 1').toArray()[0];
       if (!row) return;
-      try { await core.entityize(JSON.parse(row.payload)); }
+      const batch=JSON.parse(row.payload);
+      let result;
+      try { result=await core.entityize(batch); }
       catch {
         await this.storage.setAlarm(Date.now()+30000);
         return;
       }
-      this.sql.exec('DELETE FROM outbox WHERE seq=?',row.seq);
+      this.storage.transactionSync(()=>{
+        const time=new Date().toISOString();
+        batch.entities.forEach((entity,index)=>this.sql.exec(`INSERT INTO core_references VALUES (?,?,?,?)
+          ON CONFLICT(namespace,external_id) DO UPDATE SET core_id=excluded.core_id,confirmed_at=excluded.confirmed_at`,
+          entity.namespace,entity.key,result.entities[index],time));
+        this.sql.exec('DELETE FROM outbox WHERE seq=?',row.seq);
+      });
     }
     if (this.sql.exec('SELECT seq FROM outbox LIMIT 1').toArray().length) {
       const next = await this.storage.getAlarm();

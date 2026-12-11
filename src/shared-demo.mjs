@@ -132,3 +132,8 @@ export function chooseScenario(usePractice) {
 export function restorePractice(world) {
   return request('/api/demo/reset',key,{generation:world.generation,revision:world.revision});
 }
+
+
+export function inspectCore(id) {
+  return request('/api/demo/core/graph/'+encodeURIComponent(id),key);
+}

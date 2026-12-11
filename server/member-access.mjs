@@ -3,7 +3,7 @@ import {blocked,dishAvailable,list,participantsFor} from '../src/world.mjs';
 const publicSite = site => ['Deportes','Golf','Hípica','Bienestar','Gastronomía','Eventos'].includes(site?.category)||
   ['club','juegos'].includes(site?.id);
 const personalTypes = new Set(['reservation','teeInvite','dining','enrollment','notice','invite','eventRequest','review','entry','order']);
-const memberActions = new Set(['reserve','tee','teeReply','dining','cancelAgenda','checkInDining','cancel','reschedule',
+const memberActions = new Set(['reserve','tee','teeReply','dining','rescheduleDining','cancelAgenda','checkInDining','cancel','reschedule',
   'enroll','invite','order','service','weddingRequest','acceptWedding','tablePay','previewDish','review','requestBill']);
 
 export function memberCanAct(world,memberId,role,action,data) {
@@ -20,7 +20,8 @@ export function memberWorld(world,memberId) {
   const familiar = new Set(participantsFor(world,memberId).map(person=>person.id));
   const personal = entity => {
     if (['order','invite','review','entry','eventRequest'].includes(entity.type)) return entity.member===memberId;
-    return familiar.has(entity.member)||entity.bookedBy===memberId;
+    return familiar.has(entity.member)||entity.bookedBy===memberId||
+      (entity.type==='dining'&&entity.participants?.includes(memberId));
   };
   const invitations=list(world,'teeInvite').filter(invite=>invite.member===memberId||invite.bookedBy===memberId);
   const teeIds=new Set(invitations.map(invite=>invite.tee));
@@ -50,7 +51,10 @@ export function memberWorld(world,memberId) {
       put(entity.member===memberId?entity:{id,type,name,site:entity.site,start:entity.start,end:entity.end,state:entity.state});
     }
     if(type==='agreement'||type==='academy'||classes.includes(entity))put(entity);
-    if(personalTypes.has(type)&&personal(entity))put(entity);
+    if(personalTypes.has(type)&&personal(entity)){
+      if(type==='dining'&&entity.member!==memberId)put({...entity,participants:entity.participants?.filter(id=>familiar.has(id))});
+      else put(entity);
+    }
     if(type==='tee'&&(personal(entity)||teeIds.has(id)))put(entity);
     if(['service','receipt'].includes(type)&&orders.has(entity.order))put(entity);
   }

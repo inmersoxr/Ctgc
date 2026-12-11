@@ -122,7 +122,16 @@ try{
   await page.locator('video').first().waitFor();
   await page.waitForFunction(()=>[...document.querySelectorAll('video')].every(v=>v.readyState>=1));
   await click(page,'Emitir observación');
+  await choose(mirror,'ops');
+  await mirror.getByLabel('Enfocar instalación').selectOption('tenis');
+  const occupancy=(label)=>mirror.locator('dt').getByText(label,{exact:true}).locator('xpath=following-sibling::dd[1]');
+  await mirror.waitForFunction(()=>[...document.querySelectorAll('dt')].some(
+    term=>term.textContent==='Ocupación estimada'&&term.nextElementSibling.textContent==='12'));
+  assert.equal(await occupancy('Ocupación confirmada').textContent(),'—');
   await click(page,'Confirmar y asignar');
+  await mirror.waitForFunction(()=>[...document.querySelectorAll('dt')].some(
+    term=>term.textContent==='Ocupación confirmada'&&term.nextElementSibling.textContent==='12'));
+  assert.equal(await occupancy('Ocupación estimada').textContent(),'—');
   const incident=page.locator('.row').filter({hasText:'Atender · Conteo anónimo'});
   for(const name of ['Iniciar','Enviar a inspección','Cerrar tras inspección'])await incident.getByRole('button',{name,exact:true}).click();
   await page.getByText('Resuelta',{exact:true}).last().waitFor();
