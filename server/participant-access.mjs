@@ -1,5 +1,5 @@
 import {participantRoles} from '../src/participant-roles.mjs';
-import {isSport,list} from '../src/world.mjs';
+import {isSport,list,stockAt} from '../src/world.mjs';
 import {containsOrganization,entityWithinOrganization} from '../src/organization.mjs';
 import {fingerprint} from './table-access.mjs';
 import {memberCanAct,memberWorld} from './member-access.mjs';
@@ -211,30 +211,33 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
 }
 
 const operationalTypes = {
-  manager:['organization','site','budget','document','entry'],
+  manager:['organization','site','budget','document','entry','reservation','session','tee','dining','event','shift','order','task','staff','purchase'],
   food:['organization','site','dish','table','order','review','task'],
   waiter:['organization','site','dish','table','order','service','dining'],
   kitchen:['organization','site','dish','table','order'],
   pos:['organization','site','dish','table','order','receipt'],
   sports:['organization','site','reservation','session','task','staff','enrollment'],
-  hr:['organization','site','staff','task','entry'],
-  finance:['organization','site','entry','close','receipt','order','budget','event','task'],
+  hr:['organization','site','staff','task','entry','shift'],
+  finance:['organization','site','entry','close','receipt','order','budget','event','task','purchase'],
   cleaning:['organization','site','task','staff'],
   maintenance:['organization','site','task','staff','asset','observation'],
-  security:['organization','site','camera','sensor','observation','task']
+  security:['organization','site','camera','sensor','observation','task'],
+  purchase:['organization','site','stock','supplier','purchase','transfer','movement','task']
 };
 
 export function participantWorld(world,actor) {
   if (actor.role==='member')return memberWorld(world,actor.member);
   const types = operationalTypes[actor.role];
-  const department={hr:'Recursos humanos',finance:'Contabilidad',cleaning:'Limpieza',
+  const department={hr:'Recursos humanos',finance:'Contabilidad',cleaning:'Limpieza',purchase:'Compras',
     maintenance:'Mantenimiento',security:'Seguridad'}[actor.role];
   const visible = Object.values(world.entities).filter(entity=>types.includes(entity.type)&&
     entityWithinOrganization(world.entities,entity,actor.unit)&&
     (entity.type!=='task'||!department||entity.department===department)&&
     (actor.role!=='hr'||entity.type!=='entry'||Boolean(entity.staff)));
-  const ingredients = new Set(visible.filter(e=>e.type==='dish').flatMap(e=>Object.keys(e.recipe)));
-  for (const stock of list(world,'stock')) if (ingredients.has(stock.id)) visible.push(stock);
+  const ingredients = new Set(visible.filter(e=>e.type==='dish').flatMap(dish=>Object.keys(dish.recipe)
+    .flatMap(id=>[id,stockAt(world,id,dish.site)?.id])));
+  for (const stock of list(world,'stock')) if (ingredients.has(stock.id)&&!visible.includes(stock)) visible.push(stock);
+  if(actor.role==='purchase'&&world.entities.supplier1)visible.push(world.entities.supplier1);
   const enrolled = new Set(visible.filter(entity=>entity.type==='enrollment').map(entity=>entity.member));
   for (const person of list(world,'member')) if(enrolled.has(person.id))visible.push({id:person.id,type:'member',name:person.name});
   const entities = Object.fromEntries(visible.map(entity=>{
@@ -255,17 +258,19 @@ const actionTypes = {
   pos:{pay:'order'},
   sports:{cancel:'reservation',reschedule:'reservation',attend:'enrollment'},
   hr:{staff:'staff',payroll:'staff',advance:'task'},
-  finance:{settle:'entry',advance:'task'},
+  finance:{settle:'entry',advance:'task',approvePurchase:'purchase'},
   cleaning:{advance:'task'},
   maintenance:{advance:'task'},
-  security:{confirm:'observation',advance:'task'}
+  security:{confirm:'observation',advance:'task'},
+  purchase:{receive:'purchase',advance:'task'}
 };
 
 export function participantCanAct(world,actor,role,action,data) {
   if (role!==actor.role) return false;
   if (role==='member') return memberCanAct(world,actor.member,role,action,data);
   const matches=(id,type)=>typeof id==='string' && world.entities[id]?.type===type && entityWithinOrganization(world.entities,world.entities[id],actor.unit);
-  if (role==='manager') return ['budget','document'].includes(action) || (action==='newUnit'&&matches(data.parent,'organization'));
+  if (role==='manager') return ['budget','document'].includes(action) ||
+    (action==='newUnit'&&matches(data.parent,'organization')) || (action==='approvePurchase'&&matches(data.id,'purchase'));
   if (role==='sports' && action==='reserve') return matches(data.site,'site');
   if (role==='sports' && action==='schedule') return matches(data.site,'site')&&matches(data.staff,'staff');
   if (role==='sports' && action==='reschedule' && !matches(data.site,'site')) return false;
@@ -274,6 +279,11 @@ export function participantCanAct(world,actor,role,action,data) {
     Array.isArray(data.lines)&&data.lines.every(line=>matches(line?.id,'dish'));
   if (role==='food' && action==='advance') return matches(data.id,'task');
   if (role==='security' && action==='observe') return matches(data.camera,'camera')||matches(data.camera,'sensor');
+  if (role==='purchase'&&action==='supplier') return true;
+  if (role==='purchase'&&action==='purchase') return matches(data.stock,'stock') &&
+    (!data.supplier||data.supplier==='supplier1'||matches(data.supplier,'supplier'));
+  if (role==='purchase'&&action==='transferStock') return matches(data.stock,'stock')&&matches(data.site,'site');
+  if (role==='hr' && action==='scheduleShift') return matches(data.staff,'staff')&&matches(data.site,'site');
   if (role==='hr' && action==='assign') return matches(data.id,'task')&&matches(data.staff,'staff');
   if (role==='finance' && action==='close') return true;
   if (role==='finance' && action==='journal') return (!data.budget||matches(data.budget,'budget'))&&

@@ -33,7 +33,7 @@ export function seed() {
     item('m1','member','Isabel Ortega',{family:'Familia Ortega',familyId:'family-ortega',state:'Activa',balance:0}),
     item('e1','staff','Lucía Mora',{department:'Operaciones',shift:'08:00 – 16:00',state:'Programado'}),
     item('e2','staff','Mateo Arias',{department:'Gastronomía',shift:'10:00 – 18:00',state:'Programado'}),
-    item('beef','stock','Lomo de res',{qty:12,unit:'porciones'}),item('potato','stock','Papas andinas',{qty:22,unit:'porciones'}),
+    item('beef','stock','Lomo de res',{qty:12,unit:'porciones',site:'hoyo'}),item('potato','stock','Papas andinas',{qty:22,unit:'porciones',site:'hoyo'}),
     item('fruit','stock','Fruta fresca',{qty:0,unit:'porciones'}),
     item('steak','dish','Lomo del Hoyo 19',{site:'hoyo',station:'Parrilla',price:1890,recipe:{beef:1,potato:1}}),
     item('fruits','dish','Ensalada de frutas',{site:'snack',station:'Fríos',price:650,recipe:{fruit:1}}),
@@ -78,21 +78,44 @@ export function eventOutcome(world,eventId) {
   const direct=entries.filter(entry=>entry.account==='Egresos').reduce((sum,entry)=>sum-entry.amount,0);
   return {reserved:event.amount,committed,received,inventory,direct,cost:inventory+direct};
 }
+export function operationalSchedule(world,start,end) {
+  const directTypes=new Set(['reservation','session','tee','dining','event','shift']);
+  return Object.values(world.entities).flatMap(entity=>{
+    if(directTypes.has(entity.type)&&!(entity.type==='reservation'&&(entity.event||entity.session)))return [entity];
+    if(entity.type==='order'&&Number.isFinite(entity.serviceAt)){
+      return [{...entity,start:entity.serviceAt-45*60000,end:entity.serviceAt}];
+    }
+    if(entity.type==='task'){
+      const event=world.entities[entity.event];
+      if(event)return [{...entity,start:event.start,end:event.end}];
+    }
+    return [];
+  }).filter(entity=>Number.isFinite(entity.start)&&entity.start<end&&start<entity.end&&
+    !['Cancelada','Cancelado'].includes(entity.state)).sort((a,b)=>a.start-b.start||a.name.localeCompare(b.name));
+}
 export const isSocial = site => site?.category==='Eventos'||['club','juegos'].includes(site?.id);
 export const isSport = site => ['Deportes','Golf','Hípica','Bienestar'].includes(site?.category);
 export const memberCard = id => 'CTGC-'+String(id).toUpperCase();
 export const blocked = (w,id) => list(w,'task').some(t=>t.site===id&&t.blocking&&t.state!=='Cerrada');
-export const stockAvailable = (w,id) => w.entities[id].qty - list(w,'order')
+export function stockAt(world,id,site) {
+  const stock=world.entities[id];
+  if(!stock||stock.type!=='stock')return null;
+  const sku=stock.sku??stock.id;
+  return list(world,'stock').find(item=>(item.sku??item.id)===sku&&item.site===site)
+    ?? (!stock.site||stock.site===site?stock:null);
+}
+const costOf=stock=>stock.unitCost??referenceUnitCosts[stock.sku??stock.id]??0;
+export const stockAvailable = (w,id) => (w.entities[id]?.qty??0) - list(w,'order')
   .filter(o=>['En cocina','Programado'].includes(o.state)).flatMap(o=>o.lines)
   .reduce((n,l)=>n+(l.state==='Pendiente'?(l.recipe[id]||0)*l.qty:0),0);
-export const dishAvailable = (w,d) => d.available ?? (!d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,id)>=qty));
+export const dishAvailable = (w,d) => d.available ?? (!d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,stockAt(w,id,d.site)?.id)>=qty));
 const gates = {
   reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'], attend:['sports'],
   invite:['member','membership'], access:['security'], order:['member','waiter'], table:['waiter'],
   modify:['waiter'], service:['member'], serve:['waiter'], releaseOrder:['kitchen'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
-  purchase:['purchase'], receive:['purchase'], task:['maintenance','ops','cleaning'],
+  purchase:['purchase'], receive:['purchase'], approvePurchase:['finance','manager'], transferStock:['purchase'], supplier:['purchase'], task:['maintenance','ops','cleaning'],
   advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'], weddingRequest:['member'], quoteWedding:['events'], acceptWedding:['member'],
-  staff:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], newUnit:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
+  staff:['hr'], scheduleShift:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], newUnit:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
 };
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 export function apply(world, role, action, data={}, key=crypto.randomUUID(), now=new Date().toISOString(), context={memberId:'m1'}) {
@@ -293,8 +316,14 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       const d=get(l.id,'dish'), count=qty(l.qty,30);
       check(!d.paused,'El plato está pausado.');
       check(d.site===table.site,'El plato no corresponde al establecimiento.');
-      for(const [id,amount] of Object.entries(d.recipe)) totals[id]=(totals[id]||0)+amount*count;
-      return {...d,id:String(index),dish:d.id,qty:count,state:'Pendiente',note:String(l.note||'').slice(0,120)};
+      const recipe={};
+      for(const [id,amount] of Object.entries(d.recipe)){
+        const allocated=stockAt(w,id,table.site);
+        check(allocated,'El ingrediente no está disponible en este establecimiento.');
+        totals[allocated.id]=(totals[allocated.id]||0)+amount*count;
+        recipe[allocated.id]=(recipe[allocated.id]||0)+amount;
+      }
+      return {...d,recipe,id:String(index),dish:d.id,qty:count,state:'Pendiente',note:String(l.note||'').slice(0,120)};
     });
     check(Object.entries(totals).every(([id,n])=>stockAvailable(w,id)>=n),'Existencias insuficientes.');
     const customer=guestAtTable?undefined:role==='member'?memberId:data.member?get(data.member,'member').id:undefined;
@@ -328,7 +357,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       if(action==='prepare') for(const [id,n] of Object.entries(l.recipe)){
         const stock=get(id,'stock');check(stock.qty>=n*l.qty,'Existencias insuficientes.');
         stock.qty-=n*l.qty;
-        const quantity=n*l.qty,unitCost=stock.unitCost??referenceUnitCosts[id]??0;
+        const quantity=n*l.qty,unitCost=costOf(stock);
         add('movement',stock.name,{stock:id,qty:-quantity,source:subject.id,site:subject.site,
           event:subject.event,unitCost,cost:quantity*unitCost},id);
       }
@@ -373,12 +402,45 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       if(subject.table&&!list(w,'order').some(o=>o.table===subject.table&&o.state!=='Liquidado'))get(subject.table,'table').state='Libre';
     }
   }
-  if(action==='purchase'){const stock=get(data.stock,'stock');subject=add('purchase','Compra · '+stock.name,{stock:stock.id,qty:qty(data.qty),received:0,state:'Pendiente',supplier:'supplier1'});}
+  if(action==='supplier'){
+    const name=text(data.name);
+    check(!list(w,'supplier').some(supplier=>supplier.name.toLowerCase()===name.toLowerCase()),'Ya existe un proveedor con ese nombre.');
+    subject=add('supplier',name,{contact:String(data.contact||'').slice(0,120),state:'Activo',unit:context.unitId});
+  }
+  if(action==='purchase'){
+    const stock=get(data.stock,'stock'),supplier=get(data.supplier||'supplier1','supplier');
+    check(supplier.state==='Activo','Proveedor inactivo.');
+    subject=add('purchase','Compra · '+stock.name,{stock:stock.id,qty:qty(data.qty),received:0,
+      state:data.requiresApproval?'Por aprobar':'Pendiente',supplier:supplier.id,site:stock.site,unit:context.unitId});
+  }
+  if(action==='approvePurchase'){
+    subject=get(data.id,'purchase');
+    check(subject.state==='Por aprobar','La solicitud ya fue revisada.');
+    subject.state='Pendiente';
+    subject.approvedAt=now;
+  }
   if(action==='receive'){
     subject=get(data.id,'purchase');const n=qty(data.qty);
+    check(subject.state!=='Por aprobar','La solicitud debe aprobarse antes de recibir.');
     check(subject.received+n<=subject.qty,'La recepción supera la cantidad ordenada.');
     subject.received+=n;subject.state=subject.received===subject.qty?'Recibida':'Parcial';
-    get(subject.stock,'stock').qty+=n;add('movement','Recepción de compra',{stock:subject.stock,qty:n,source:subject.id});
+    const stock=get(subject.stock,'stock');
+    stock.qty+=n;
+    add('movement','Recepción de compra',{stock:stock.id,qty:n,source:subject.id,site:stock.site,
+      unitCost:costOf(stock),cost:costOf(stock)*n});
+  }
+  if(action==='transferStock'){
+    const source=get(data.stock,'stock'),site=get(data.site,'site'),amount=qty(data.qty);
+    check(source.site!==site.id,'Selecciona una ubicación distinta.');
+    check(stockAvailable(w,source.id)>=amount,'El traslado supera las existencias libres.');
+    const current=stockAt(w,source.id,site.id);
+    const target=current?.site===site.id?current:add('stock',source.name,{
+      sku:source.sku??source.id,site:site.id,unit:site.unit,qty:0,unitCost:costOf(source)},'-stock');
+    source.qty-=amount;
+    target.qty+=amount;
+    subject=add('transfer','Traslado · '+source.name,{stock:source.id,targetStock:target.id,qty:amount,site:site.id,state:'Recibido'});
+    add('movement','Salida de existencias',{stock:source.id,qty:-amount,site:source.site,source:subject.id},'-out');
+    add('movement','Entrada de existencias',{stock:target.id,qty:amount,site:site.id,source:subject.id},'-in');
   }
   if(action==='task'){
     const site=get(data.site,'site');subject=add('task',text(data.name),{site:site.id,assignee:data.assignee||(context.unitId?undefined:'e1'),state:'Pendiente',department:role==='cleaning'?'Limpieza':'Mantenimiento',blocking:!!data.blocking,asset:data.asset?get(data.asset,'asset').id:undefined,procedure:data.procedure||undefined});
@@ -474,13 +536,26 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     const dish=get(event.dish,'dish');const servings=event.servings;
     check(!list(w,'order').some(o=>o.event===event.id),'El catering ya fue enviado a cocina.');
     check(list(w,'purchase').filter(p=>p.event===event.id).every(p=>p.state==='Recibida'),'Faltan recepciones para el catering.');
-    for(const [id,amount] of Object.entries(dish.recipe))check(stockAvailable(w,id)>=amount*servings,'Existencias insuficientes para el catering.');
-    subject=add('order','Catering · '+event.name,{site:dish.site,event:event.id,lines:[{...dish,id:'0',dish:dish.id,qty:servings,state:'Pendiente',note:'Evento · '+event.name}],state:'En cocina',at:now,total:dish.price*servings});
+    const recipe={};
+    for(const [id,amount] of Object.entries(dish.recipe)){
+      const stock=stockAt(w,id,dish.site);
+      check(stock&&stockAvailable(w,stock.id)>=amount*servings,'Existencias insuficientes para el catering.');
+      recipe[stock.id]=(recipe[stock.id]||0)+amount;
+    }
+    subject=add('order','Catering · '+event.name,{site:dish.site,event:event.id,lines:[{...dish,recipe,id:'0',dish:dish.id,qty:servings,state:'Pendiente',note:'Evento · '+event.name}],state:'En cocina',at:now,total:dish.price*servings});
   }
   if(action==='assign'){
     subject=get(data.id,'task');
     check(subject.state!=='Cerrada'&&(role==='ops'||subject.department==='Recursos humanos'),'Tarea no disponible para asignación.');
     const person=get(data.staff,'staff');
+    const event=w.entities[subject.event];
+    if(event){
+      const overlaps=record=>record&&record.start<event.end&&event.start<record.end;
+      const otherTask=list(w,'task').some(task=>task.assignee===person.id&&task.event!==event.id&&task.state!=='Cerrada'&&
+        overlaps(w.entities[task.event])&&w.entities[task.event]?.state!=='Cerrado');
+      const lesson=list(w,'session').some(session=>session.staff===person.id&&session.state!=='Cancelada'&&overlaps(session));
+      check(!otherTask&&!lesson,'El empleado ya tiene una asignación incompatible en ese horario.');
+    }
     subject.assignee=person.id;
   }
   if(action==='eventClose'){
@@ -505,7 +580,20 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     person.balance+=amount;
     subject=add('entry','Cuota · '+person.name,{amount,account:'Por cobrar',method:'Cuota simulada',member:person.id});
   }
-  if(action==='staff') {subject=get(data.id,'staff');subject.state=subject.state==='Presente'?'Salida':'Presente';}
+  if(action==='scheduleShift'){
+    const person=get(data.staff,'staff'),site=get(data.site,'site');
+    const start=Date.parse(data.start),end=start+qty(data.duration,720)*60000;
+    check(Number.isFinite(start),'Selecciona una fecha y hora para el turno.');
+    check(!list(w,'shift').some(shift=>shift.staff===person.id&&shift.state!=='Cancelado'&&shift.start<end&&start<shift.end),
+      'El empleado ya tiene un turno en ese horario.');
+    subject=add('shift',text(data.name||'Turno programado'),{staff:person.id,site:site.id,
+      unit:site.unit,start,end,state:'Programado'});
+  }
+  if(action==='staff') {
+    subject=get(data.id,'staff');
+    subject.state=subject.state==='Presente'?'Salida':'Presente';
+    subject.attendanceAt=now;
+  }
   if(action==='payroll'){
     const person=get(data.id,'staff');
     subject=add('entry','Nómina · '+person.name,{amount:-qty(data.amount,100000)*100,account:'Por pagar',method:'Simulado',staff:person.id,unit:person.unit});

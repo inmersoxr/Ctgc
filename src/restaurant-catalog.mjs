@@ -30,6 +30,7 @@ const presentation = {
 };
 
 export function addRestaurantCatalog(entities) {
+  for(const id of ['beef','potato'])if(entities[id])entities[id].site??='hoyo';
   for (const [id,name,qty,site,unitCost] of ingredients) {
     entities[id]??={id,type:'stock',name,qty,site,unitCost,unit:'porciones'};
   }

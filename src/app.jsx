@@ -1,7 +1,7 @@
 import React,{createContext,useContext,useEffect,useRef,useState,lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
-import {blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
+import {blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,operationalSchedule,participantsFor,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
 import {assignParticipant,clearDemoKey,connected,guestTableId,hasDemoKey,inviteParticipant,listParticipants,openDemo,readDemo,revokeParticipant,switchParticipant,writeDemo} from './shared-demo.mjs';
 import AppMenu from './AppMenu.jsx';
@@ -20,7 +20,7 @@ const names={reserve:'Reserva confirmada',cancel:'Reserva cancelada',reschedule:
 const profileNavigation={
   ops:[['Recinto',Box,'recinto'],['Tareas',ListChecks,'tareas']],
   member:[['Agenda',CalendarDays,'agenda'],['Reservas',Flag,'reservas'],['Carta',Utensils,'carta'],['Familia',Users,'familia']],
-  manager:[['Organización',Building2,'Organización del club'],['Presupuestos',Wallet,'Presupuestos'],['Documentos',ClipboardList,'Documentos y contratos'],['Auditoría',Activity,'Auditoría operativa']],
+  manager:[['Organización',Building2,'Organización del club'],['Planificación',CalendarDays,'Planificación institucional'],['Presupuestos',Wallet,'Presupuestos'],['Documentos',ClipboardList,'Documentos y contratos'],['Auditoría',Activity,'Auditoría operativa']],
   membership:[['Socios',Users,'Socios y familias'],['Cuotas',Wallet,'Cuotas de membresía'],['Invitados',ClipboardList,'Invitaciones']],
   finance:[['Libro',Wallet,'Libro de movimientos'],['Cuentas',ClipboardList,'Cuentas por cobrar y pagar'],['Cierres',ListChecks,'Cierres']],
   hr:[['Equipo',Users,'Equipo · turnos y asistencia'],['Nómina',Wallet,'Nómina simulada'],['Tareas',ListChecks,'Coordinación del departamento']],
@@ -371,7 +371,7 @@ function DishPreview({dish,close}) {
 function Records({w,type,title,actions,filter=()=>true,extra}) {
   const openEntity=useContext(EntityContext);
   const arr=list(w,type).filter(filter);
-  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.payments?.length>1&&e.payments.map(payment=>payment.method+' '+money(payment.amount)).join(' + '),e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),Number.isFinite(e.start)&&dates.format(e.start),e.guests&&e.guests+' personas'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
+  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.type==='stock'&&!e.site&&'Bodega central',e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.payments?.length>1&&e.payments.map(payment=>payment.method+' '+money(payment.amount)).join(' + '),e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),Number.isFinite(e.start)&&dates.format(e.start),e.guests&&e.guests+' personas'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
 }
 function DepartmentTasks({w,run,department}) {
   return <Records w={w} type="task" title="Coordinación del departamento" filter={e=>e.department===department} actions={e=>nextTask[e.state]&&<>
@@ -525,6 +525,52 @@ function EventResults({world}) {
   </Card>;
 }
 
+function InstitutionalPlanner({w}) {
+  const openEntity=useContext(EntityContext);
+  const [day,setDay]=useState(future().slice(0,10));
+  const start=Date.parse(day+'T00:00:00-05:00');
+  const schedule=operationalSchedule(w,start,start+86400000);
+  const kinds={reservation:'Reserva',session:'Actividad deportiva',tee:'Golf',dining:'Restaurante',
+    event:'Evento',shift:'Turno',order:'Preparación',task:'Intervención'};
+  return <Card title="Planificación institucional" icon={CalendarDays}>
+    <label className="field">Fecha de planificación<input type="date" value={day} onChange={event=>setDay(event.target.value)}/></label>
+    <Rows data={schedule} empty="No hay actividades para esta fecha." render={item=><>
+      <button className="plain row-main" onClick={()=>openEntity(item.id)}><b>{item.name}</b>
+        <small>{dates.format(item.start)} · {kinds[item.type]} · {w.entities[item.site]?.name}</small>
+        <small>{w.entities[item.staff??item.assignee]?.name??item.department}</small>
+      </button>
+      <Tag>{item.state}</Tag>
+    </>}/>
+  </Card>;
+}
+function StaffSchedule({w,run}) {
+  return <Card title="Programación de turnos" icon={CalendarDays}>
+    <Form label="Programar turno" onSubmit={data=>run('scheduleShift',{...data,start:ecuadorTime(data.start)})}>
+      <Field name="name" label="Nombre del turno" defaultValue="Turno programado"/>
+      <Field name="staff" label="Persona del turno" options={opts(list(w,'staff'))}/>
+      <Field name="site" label="Instalación del turno" options={opts(list(w,'site'))}/>
+      <Field name="start" label="Inicio del turno" type="datetime-local" defaultValue={future()}/>
+      <Field name="duration" label="Duración del turno (minutos)" type="number" min={1} max={720} defaultValue={480}/>
+    </Form>
+    <Records w={w} type="shift" title="Turnos programados"/>
+  </Card>;
+}
+
+function PurchaseApprovals({w,run}) {
+  return <Records w={w} type="purchase" title="Compras por aprobar" filter={purchase=>purchase.state==='Por aprobar'}
+    actions={purchase=><button className="outline" onClick={()=>run('approvePurchase',{id:purchase.id})}>Aprobar solicitud</button>}/>;
+}
+function InventoryTransfer({w,run}) {
+  return <Card title="Traslado de existencias" icon={Box}>
+    <Form label="Registrar traslado" onSubmit={data=>run('transferStock',data)}>
+      <Field name="stock" label="Existencia de origen" options={list(w,'stock').map(stock=>[stock.id,
+        stock.name+' · '+(w.entities[stock.site]?.name??'Bodega central')])}/>
+      <Field name="site" label="Ubicación de destino" options={opts(list(w,'site'))}/>
+      <Field name="qty" label="Cantidad por trasladar" type="number" min={1}/>
+    </Form>
+  </Card>;
+}
+
 function Management({w,role,run,participant}) {
   if(role==='maintenance'||role==='cleaning')return <TaskBoard {...{w,role,run,participant}}/>;
   const config={
@@ -532,18 +578,23 @@ function Management({w,role,run,participant}) {
     finance:['Registrar egreso','journal',[['name','Concepto'],['amount','USD','number'],['budget','Presupuesto asociado',[['','Sin asociar'],...opts(list(w,'budget'))],undefined,false],
       ['event','Evento',[['','Sin asociar'],...opts(list(w,'event').filter(event=>event.state!=='Cerrado'))],undefined,false]]],
     manager:['Nuevo presupuesto','budget',[['name','Concepto'],['amount','USD','number']]],
-    purchase:['Solicitud de compra','purchase',[['stock','Insumo',opts(list(w,'stock'))],['qty','Cantidad','number']]],
+    purchase:['Solicitud de compra','purchase',[['stock','Insumo',list(w,'stock').map(stock=>[stock.id,
+      stock.name+' · '+(w.entities[stock.site]?.name??'Bodega central')])],['supplier','Proveedor',opts(list(w,'supplier').filter(supplier=>supplier.state==='Activo'))],
+      ['qty','Cantidad','number']]],
     events:['Programar evento','event',[['name','Nombre del evento'],['site','Salón',opts(list(w,'site').filter(e=>e.category==='Eventos'))],['start','Inicio · Ecuador','datetime-local'],['duration','Duración en minutos','number'],['guests','Asistentes','number'],['budget','Presupuesto USD','number'],['contract','Referencia de contrato'],['catering','Servicio de catering'],['dish','Plato para catering',[['','Sin comanda'],...opts(list(w,'dish'))],undefined,false],['servings','Porciones de catering','number',1,false]]]
   };
   const spec=config[role];
   return <div className="work-grid">
-    {spec&&<Card title={spec[0]} icon={ClipboardList}><Form label="Guardar" onSubmit={data=>run(spec[1],{...data,...(data.start?{start:ecuadorTime(data.start)}:{})})}>{spec[2].map(([name,label,f,initial,required])=><Field key={name} {...{name,label}} options={Array.isArray(f)?f:undefined} type={typeof f==='string'?f:undefined} min={1} required={required} defaultValue={f==='datetime-local'?future():initial}/>)}</Form></Card>}
+    {spec&&<Card title={spec[0]} icon={ClipboardList}><Form label="Guardar" onSubmit={data=>run(spec[1],{...data,...(role==='purchase'?{requiresApproval:true}:{}),...(data.start?{start:ecuadorTime(data.start)}:{})})}>{spec[2].map(([name,label,f,initial,required])=><Field key={name} {...{name,label}} options={Array.isArray(f)?f:undefined} type={typeof f==='string'?f:undefined} min={1} required={required} defaultValue={f==='datetime-local'?future():initial}/>)}</Form></Card>}
     {role==='membership'&&<><Records w={w} type="member" title="Socios y familias"/><Records w={w} type="agreement" title="Convenios"/><Card title="Cuotas de membresía" icon={Wallet}><Form label="Registrar cuota" onSubmit={d=>run('dues',d)}><Field name="id" label="Socio" options={opts(list(w,'member'))}/><Field name="amount" label="USD" type="number" min={1}/></Form></Card><Invite w={w} run={run}/></>}
-    {role==='hr'&&<><Records w={w} type="staff" title="Equipo · turnos y asistencia" actions={e=><button className="outline" onClick={()=>run('staff',{id:e.id})}>{e.state==='Presente'?'Registrar salida':'Marcar asistencia'}</button>}/><Card title="Nómina simulada" icon={Wallet}><Form label="Registrar nómina" onSubmit={d=>run('payroll',d)}><Field name="id" label="Empleado" options={opts(list(w,'staff'))}/><Field name="amount" label="Importe USD" type="number" min={1}/></Form></Card><DepartmentTasks w={w} run={run} department="Recursos humanos"/></>}
-    {role==='finance'&&<><Records w={w} type="entry" title="Libro de movimientos" extra={<button className="outline" onClick={()=>run('close',{})}>Conciliar y cerrar</button>}/><Records w={w} type="entry" title="Cuentas por cobrar y pagar" filter={e=>['Por cobrar','Por pagar'].includes(e.account)} actions={e=>!e.settled&&<button className="outline" onClick={()=>run('settle',{id:e.id})}>{e.account==='Por cobrar'?'Registrar cobro':'Registrar pago'}</button>}/><Records w={w} type="close" title="Cierres"/><Records w={w} type="receipt" title="Recibos"/><DepartmentTasks w={w} run={run} department="Contabilidad"/></>}
-    {role==='manager'&&<><OrganizationChart {...{w,run,participant}}/><Records w={w} type="budget" title="Presupuestos" actions={e=><small>Ejecutado: {money(-list(w,'entry').filter(m=>m.budget===e.id).reduce((sum,m)=>sum+m.amount,0))}</small>}/><Card title="Documentos y contratos" icon={ClipboardList}><Form label="Registrar documento" onSubmit={d=>run('document',d)}><Field name="name" label="Documento"/></Form><Rows data={list(w,'document')} render={e=><b>{e.name}</b>}/></Card><Records w={w} type="entry" title="Ingresos y egresos"/><Card title="Auditoría operativa" icon={Activity}><Rows data={w.events.slice(0,20)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {roles[e.role]}</small></div>}/></Card></>}
+    {role==='hr'&&<><StaffSchedule {...{w,run}}/><Records w={w} type="staff" title="Equipo · turnos y asistencia" actions={e=><button className="outline" onClick={()=>run('staff',{id:e.id})}>{e.state==='Presente'?'Registrar salida':'Marcar asistencia'}</button>}/><Card title="Nómina simulada" icon={Wallet}><Form label="Registrar nómina" onSubmit={d=>run('payroll',d)}><Field name="id" label="Empleado" options={opts(list(w,'staff'))}/><Field name="amount" label="Importe USD" type="number" min={1}/></Form></Card><DepartmentTasks w={w} run={run} department="Recursos humanos"/></>}
+    {role==='finance'&&<><PurchaseApprovals {...{w,run}}/><Records w={w} type="entry" title="Libro de movimientos" extra={<button className="outline" onClick={()=>run('close',{})}>Conciliar y cerrar</button>}/><Records w={w} type="entry" title="Cuentas por cobrar y pagar" filter={e=>['Por cobrar','Por pagar'].includes(e.account)} actions={e=>!e.settled&&<button className="outline" onClick={()=>run('settle',{id:e.id})}>{e.account==='Por cobrar'?'Registrar cobro':'Registrar pago'}</button>}/><Records w={w} type="close" title="Cierres"/><Records w={w} type="receipt" title="Recibos"/><DepartmentTasks w={w} run={run} department="Contabilidad"/></>}
+    {role==='manager'&&<><OrganizationChart {...{w,run,participant}}/><InstitutionalPlanner w={w}/><PurchaseApprovals {...{w,run}}/><Records w={w} type="budget" title="Presupuestos" actions={e=><small>Ejecutado: {money(-list(w,'entry').filter(m=>m.budget===e.id).reduce((sum,m)=>sum+m.amount,0))}</small>}/><Card title="Documentos y contratos" icon={ClipboardList}><Form label="Registrar documento" onSubmit={d=>run('document',d)}><Field name="name" label="Documento"/></Form><Rows data={list(w,'document')} render={e=><b>{e.name}</b>}/></Card><Records w={w} type="entry" title="Ingresos y egresos"/><Card title="Auditoría operativa" icon={Activity}><Rows data={w.events.slice(0,20)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {roles[e.role]}</small></div>}/></Card></>}
     {role==='events'&&<><EventResults world={w}/><Card title="Salón principal" icon={Flag}><img className="venue-photo" src={import.meta.env.BASE_URL+'media/salon.webp'} alt="Salón de eventos, imagen referencial"/><p className="empty">Imagen referencial · consulta la capacidad y la agenda al programar.</p></Card><Records w={w} type="event" title="Salones y eventos" actions={e=>e.state!=='Cerrado'&&<button className="outline" onClick={()=>run('eventClose',{id:e.id})}>Cerrar evento</button>}/><DepartmentTasks w={w} run={run} department="Eventos"/></>}
-    {role==='purchase'&&<><Records w={w} type="purchase" title="Órdenes y recepción" actions={e=>e.received<e.qty&&<Form label="Recibir" onSubmit={d=>run('receive',{id:e.id,qty:d.qty})}><Field name="qty" label="Unidades" type="number" min={1} defaultValue={e.qty-e.received}/></Form>}/><Records w={w} type="stock" title="Existencias"/><Records w={w} type="supplier" title="Proveedores"/><Records w={w} type="movement" title="Movimientos"/><DepartmentTasks w={w} run={run} department="Compras"/></>}
+    {role==='purchase'&&<><Records w={w} type="purchase" title="Órdenes y recepción" actions={e=>e.state!=='Por aprobar'&&e.received<e.qty&&<Form label="Recibir" onSubmit={d=>run('receive',{id:e.id,qty:d.qty})}><Field name="qty" label="Unidades" type="number" min={1} defaultValue={e.qty-e.received}/></Form>}/><InventoryTransfer {...{w,run}}/><Records w={w} type="stock" title="Existencias por ubicación"/>
+      <Records w={w} type="transfer" title="Traslados de inventario"/><Card title="Alta de proveedor" icon={Box}>
+        <Form label="Crear proveedor" onSubmit={data=>run('supplier',data)}><Field name="name" label="Nombre del proveedor"/>
+          <Field name="contact" label="Referencia de contacto" required={false}/></Form></Card><Records w={w} type="supplier" title="Proveedores"/><Records w={w} type="movement" title="Movimientos"/><DepartmentTasks w={w} run={run} department="Compras"/></>}
   </div>;
 }
 function Invite({w,run,personal=false}) {

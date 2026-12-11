@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {apply,blocked,dishAvailable,eventOutcome,list,seed,stockAvailable} from '../src/world.mjs';
+import {apply,blocked,dishAvailable,eventOutcome,list,operationalSchedule,seed,stockAt,stockAvailable} from '../src/world.mjs';
 
 const now='2026-12-10T14:00:00Z';
 
@@ -237,4 +237,33 @@ test('a split bill posts each payment method once and only charges the membershi
   assert.equal(w.entities.m1.balance,890);
   assert.deepEqual(w.entities['receipt-split-pay'].payments,[{amount:1000,method:'Efectivo'},{amount:890,method:'Membresía'}]);
   assert.deepEqual(list(w,'entry').filter(entry=>entry.source===id).map(entry=>[entry.amount,entry.account]),[[1000,'Ingresos'],[890,'Por cobrar']]);
+});
+
+
+test('the institutional planner reconciles reservations and staffing without double-shifts',()=>{
+  const start='2027-07-17T10:00:00-05:00';
+  let w=apply(seed(),'hr','scheduleShift',{name:'Apertura',site:'tenis',staff:'coach-tenis',start,duration:120},'shift-test',now);
+  assert.throws(()=>apply(w,'hr','scheduleShift',{name:'Otro turno',site:'piscina',staff:'coach-tenis',start,duration:30},'overlap',now),/turno/);
+  w=apply(w,'sports','schedule',{name:'Clase de mañana',site:'tenis',staff:'coach-tenis',start,duration:60,guests:4},'planned-class',now);
+  const instant=Date.parse(start);
+  assert.deepEqual(operationalSchedule(w,instant,instant+3*3600000).map(item=>item.type),['shift','session']);
+});
+
+
+test('approved supplies move to one venue and retain a traceable allocation',()=>{
+  let w=apply(seed(),'purchase','purchase',{stock:'fruit',qty:5,requiresApproval:true},'request-fruit',now);
+  const id='purchase-request-fruit';
+  assert.throws(()=>apply(w,'purchase','receive',{id,qty:5},'blocked-receipt',now),/aprobarse/);
+  w=apply(w,'finance','approvePurchase',{id},'approval-fruit',now);
+  w=apply(w,'purchase','receive',{id,qty:5},'receive-fruit',now);
+  w=apply(w,'purchase','transferStock',{stock:'fruit',site:'snack',qty:3},'transfer-fruit',now);
+  const shelf=stockAt(w,'fruit','snack');
+  assert.equal(shelf.qty,3);
+  assert.equal(stockAt(w,'fruit','hoyo').qty,2);
+  const moves=list(w,'movement').filter(move=>move.source==='transfer-transfer-fruit');
+  assert.equal(moves.reduce((sum,move)=>sum+move.qty,0),0);
+  w=apply(w,'member','order',{table:'mesa2',lines:[{id:'fruits',qty:3}]},'snack-fruit-order',now);
+  assert.equal(stockAvailable(w,shelf.id),0);
+  assert.equal(stockAvailable(w,'fruit'),2);
+  assert.throws(()=>apply(w,'purchase','transferStock',{stock:shelf.id,site:'hoyo',qty:1},'duplicate-allocation',now),/libres/);
 });

@@ -349,6 +349,21 @@ try {
   await memberPage.getByRole('button',{name:'Entrar',exact:true}).click();
   await memberPage.getByRole('heading',{name:'Juan Salazar',exact:true}).waitFor();
   assert.equal(await memberPage.getByLabel('Perfil de socio de demostración').count(),0);
+  const shiftRequest={name:'Turno en Tenis',staff:'coach-tenis',site:'tenis',
+    start:'2027-07-18T08:00:00-05:00',duration:240};
+  const shifts=await Promise.all([scopedAction(personnel,'hr','scheduleShift',shiftRequest),
+    scopedAction(personnel,'hr','scheduleShift',shiftRequest)]);
+  assert.deepEqual(shifts.map(response=>response.status).sort(),[200,409]);
+  const supply=await perform('purchase','purchase',{supplier:'supplier1',stock:'fruit',qty:6,requiresApproval:true});
+  const requisition=supply.events[0].subject;
+  assert.equal((await action('purchase','receive',{id:requisition,qty:6})).status,409);
+  await perform('finance','approvePurchase',{id:requisition});
+  await perform('purchase','receive',{id:requisition,qty:6});
+  const transferred=await perform('purchase','transferStock',{stock:'fruit',site:'snack',qty:4});
+  const relocation=transferred.entities[transferred.events[0].subject];
+  assert.equal(transferred.entities[relocation.targetStock].site,'snack');
+  assert.equal(transferred.entities[relocation.targetStock].qty,4);
+  assert.equal(transferred.entities.fruit.qty,2);
   let pending = -1;
   if(testRetry){
     assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');

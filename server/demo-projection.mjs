@@ -6,7 +6,7 @@ const relationships = {
   task:'for_task', event:'for_event', reservation:'for_reservation', purchase:'for_purchase',
   session:'for_session', tee:'for_tee', dining:'for_dining', asset:'for_asset',
   invite:'for_invitation', source:'derived_from', observation:'for_observation', assignee:'assigned_to',
-  staff:'for_staff', stock:'for_stock', budget:'for_budget', supplier:'from_supplier', closed:'settled_in'
+  staff:'for_staff', stock:'for_stock', targetStock:'to_stock', budget:'for_budget', supplier:'from_supplier', closed:'settled_in'
 };
 const ref = e => ({namespace:'ctgc:'+e.type,key:e.id});
 

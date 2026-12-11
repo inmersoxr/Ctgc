@@ -1,1 +1,1 @@
-export const participantRoles = ['manager','food','waiter','kitchen','pos','sports','hr','finance','cleaning','maintenance','security'];
+export const participantRoles = ['manager','food','waiter','kitchen','pos','sports','hr','finance','cleaning','maintenance','security','purchase'];

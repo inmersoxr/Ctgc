@@ -6,14 +6,14 @@ export const entityTypes = {
   reservation:'Reserva', event:'Evento', eventRequest:'Solicitud de evento', table:'Mesa', dish:'Plato', order:'Pedido',
   service:'Solicitud de servicio', stock:'Insumo', movement:'Movimiento de inventario',
   entry:'Movimiento contable', receipt:'Recibo', close:'Cierre', budget:'Presupuesto',
-  member:'Socio', family:'Familia', tee:'Salida de golf', teeInvite:'Invitación de golf', dining:'Reserva gastronómica', staff:'Empleado', supplier:'Proveedor', purchase:'Orden de compra',
+  member:'Socio', family:'Familia', tee:'Salida de golf', teeInvite:'Invitación de golf', dining:'Reserva gastronómica', staff:'Empleado', shift:'Turno', supplier:'Proveedor', purchase:'Orden de compra', transfer:'Traslado de existencias',
   document:'Documento', academy:'Academia', agreement:'Convenio', session:'Actividad deportiva', enrollment:'Inscripción', review:'Reseña'
 };
 
 const fields = {
   site:'Instalación', parent:'Unidad superior', unit:'Unidad operativa', familyId:'Familia', bookedBy:'Solicitante', tee:'Salida de golf', dining:'Reserva gastronómica', source:'Origen', assignee:'Responsable', observation:'Observación', task:'Intervención', request:'Solicitud de evento',
   invite:'Invitación', event:'Evento', session:'Actividad deportiva', table:'Mesa', order:'Pedido',
-  member:'Socio', family:'Familia', tee:'Salida de golf', teeInvite:'Invitación de golf', dining:'Reserva gastronómica', staff:'Empleado', stock:'Insumo', supplier:'Proveedor', budget:'Presupuesto',
+  member:'Socio', family:'Familia', tee:'Salida de golf', teeInvite:'Invitación de golf', dining:'Reserva gastronómica', staff:'Empleado', stock:'Insumo', targetStock:'Existencia de destino', supplier:'Proveedor', budget:'Presupuesto',
   closed:'Cierre contable', settled:'Liquidación', dish:'Plato de catering', asset:'Activo', purchase:'Orden de compra'
 };
 
