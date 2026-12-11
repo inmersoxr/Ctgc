@@ -27,6 +27,11 @@ export function participantsFor(w,memberId){
     (family&&family.member===memberId&&other.familyId===family.id));
 }
 
+export function acceptedGolfGuests(world,teeId){
+  return list(world,'teeInvite').filter(invite=>invite.tee===teeId&&invite.state==='Aceptada'&&
+    world.entities[invite.member]?.state==='Activa').map(invite=>invite.member);
+}
+
 export function seed() {
   const initial = [
     ...scenarioParticipants,
@@ -219,14 +224,20 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     const end=start+qty(data.duration,240)*60000;
     check(Number.isFinite(start),'Selecciona una hora de servicio.');
     check(!blocked(w,site.id),'El establecimiento está bloqueado.');
+    const teeId=data.tee??existing?.tee;
+    const group=teeId?get(teeId,'tee'):null;
+    const clubDay=instant=>Math.floor((instant-5*3600000)/86400000);
+    if(group)check(group.member===memberId&&group.state==='Confirmada'&&group.end<=start&&clubDay(group.start)===clubDay(start),
+      'Selecciona una salida de golf propia y confirmada antes del servicio, en la misma jornada.');
+    const allowedGuests=new Set([...allowedPeople,...(group?acceptedGolfGuests(w,group.id):[])]);
     const guestsSelected=[...new Set([memberId,...(Array.isArray(data.participants)?data.participants:existing?.participants??[])])];
-    check(guestsSelected.length<=guests&&guestsSelected.every(id=>allowedPeople.includes(id)),
-      'Los comensales deben pertenecer a tu familia y caber en la mesa.');
+    check(guestsSelected.length<=guests&&guestsSelected.every(id=>allowedGuests.has(id)),
+      'Selecciona familiares o socios que aceptaron la salida de golf, dentro del aforo de la mesa.');
     const tables=list(w,'table').filter(t=>t.site===site.id&&(t.capacity??4)>=guests);
     const table=tables.find(t=>!list(w,'dining').some(r=>r.id!==existing?.id&&r.table===t.id&&r.state!=='Cancelada'&&r.start<end&&start<r.end));
     check(table,'No hay mesa disponible para ese grupo y horario.');
     check(!guestsSelected.some(id=>memberConflict(id,start,end,existing?.id)),'Un comensal ya tiene otra actividad en ese horario.');
-    const details={site:site.id,table:table.id,member:memberId,start,end,guests,participants:guestsSelected,state:'Confirmada'};
+    const details={site:site.id,table:table.id,member:memberId,start,end,guests,participants:guestsSelected,state:'Confirmada',tee:group?.id};
     if(existing){
       const orders=list(w,'order').filter(order=>order.dining===existing.id&&order.state!=='Cancelado');
       check(orders.every(order=>order.state==='Programado'),'Coordina con el restaurante antes de mover un pedido en preparación.');

@@ -1,7 +1,7 @@
 import React,{createContext,useContext,useEffect,useRef,useState,lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
-import {blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,operationalSchedule,participantsFor,roles} from './world.mjs';
+import {acceptedGolfGuests,blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,operationalSchedule,participantsFor,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
 import {assignParticipant,chooseScenario,clearDemoKey,connected,guestTableId,hasDemoKey,inspectCore,inviteParticipant,listParticipants,openDemo,practice,readDemo,restorePractice,revokeParticipant,switchParticipant,writeDemo} from './shared-demo.mjs';
 import AppMenu from './AppMenu.jsx';
@@ -208,7 +208,7 @@ function FamilyAgenda({w,run,onDining}) {
   return <div className="work-grid">
     <Card title="Agenda personal y familiar" icon={CalendarDays}>
       <Rows data={agenda} render={e=><>
-        <div className="row-main"><b>{e.name} · {w.entities[e.site]?.name}</b><small>{dates.format(e.start)} · {w.entities[e.member]?.name??w.entities.m1.name}{e.table?' · '+w.entities[e.table]?.name:''}{e.attendance?' · '+e.attendance:''}</small></div>
+        <div className="row-main"><b>{e.name} · {w.entities[e.site]?.name}</b><small>{dates.format(e.start)} · {w.entities[e.member??memberId]?.name??'Socio'}{e.table?' · '+w.entities[e.table]?.name:''}{e.attendance?' · '+e.attendance:''}</small></div>
         <Tag>{e.state}</Tag>
         {['tee','dining'].includes(e.type)&&e.member===memberId&&['Confirmada','Afectada'].includes(e.state)&&<button className="outline" onClick={()=>run('cancelAgenda',{id:e.id})}>Cancelar reserva</button>}
         {e.type==='dining'&&e.member===memberId&&['Confirmada','Afectada'].includes(e.state)&&
@@ -232,11 +232,15 @@ function FamilyAgenda({w,run,onDining}) {
   </div>;
 }
 
-function DiningForm({run,restaurants,participants,memberId,reservation,close}) {
+function DiningForm({w,run,restaurants,participants,memberId,reservation,close}) {
+  const [tee,setTee]=useState(reservation?.tee??'');
+  const golfGroups=list(w,'tee').filter(group=>group.member===memberId&&group.state==='Confirmada'&&acceptedGolfGuests(w,group.id).length);
+  const familiar=new Set(participants.map(person=>person.id));
+  const golfGuests=acceptedGolfGuests(w,tee).filter(id=>!familiar.has(id)).map(id=>w.entities[id]);
   const date=reservation?new Date(reservation.start-5*3600000).toISOString().slice(0,16):future().slice(0,11)+'13:00';
   return <Form label={reservation?'Guardar nuevo horario':'Reservar mesa'} onSubmit={(data,fields)=>{
     run(reservation?'rescheduleDining':'dining',{...data,id:reservation?.id,start:ecuadorTime(data.start),
-      participants:fields.getAll('dining-guest')}).then(done=>{if(done&&reservation)close();});
+      tee,participants:fields.getAll('dining-guest')}).then(done=>{if(done&&reservation)close();});
   }}>
     {reservation?<button type="button" className="link" onClick={close}>Cancelar edición</button>:
       <Field name="site" label="Restaurante" options={opts(restaurants)}/>}
@@ -245,6 +249,16 @@ function DiningForm({run,restaurants,participants,memberId,reservation,close}) {
     <Field name="guests" label="Comensales" type="number" min={1} defaultValue={reservation?.guests??3}/>
     {participants.length>1&&<fieldset className="agenda-invites"><legend>Familia en la reserva</legend>
       {participants.filter(person=>person.id!==memberId).map(person=><label key={person.id}>
+        <input type="checkbox" name="dining-guest" value={person.id} defaultChecked={reservation?.participants?.includes(person.id)}/> {person.name}
+      </label>)}
+    </fieldset>}
+    {(golfGroups.length>0||tee)&&<label>Comida después de golf<select value={tee} onChange={event=>setTee(event.target.value)}>
+      <option value="">Sin grupo de golf</option>
+      {tee&&!golfGroups.some(group=>group.id===tee)&&<option value={tee} disabled>Salida anterior no disponible</option>}
+      {golfGroups.map(group=><option key={group.id} value={group.id}>{dates.format(group.start)}</option>)}
+    </select></label>}
+    {golfGuests.length>0&&<fieldset key={tee} className="agenda-invites"><legend>Socios de la salida</legend>
+      {golfGuests.map(person=><label key={person.id}>
         <input type="checkbox" name="dining-guest" value={person.id} defaultChecked={reservation?.participants?.includes(person.id)}/> {person.name}
       </label>)}
     </fieldset>}

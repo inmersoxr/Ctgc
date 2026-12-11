@@ -356,6 +356,7 @@ try {
   }
   const ortega=await memberAccess('m1');
   const salazar=await memberAccess('m-juan');
+  const velez=await memberAccess('m-pedro');
   const family=await scopedAction(ortega,'member','reserve',{
     site:'tenis',start:'2027-07-16T10:00:00-05:00',duration:60,participant:'m2'
   });
@@ -373,18 +374,27 @@ try {
 
   const golf=await scopedAction(ortega,'member','tee',{start:'2027-07-16T11:00:00-05:00',invited:['m-juan','m-pedro']});
   assert.equal(golf.status,200);
+  const golfId=(await golf.json()).world.events[0].subject;
   const own=(await (await scopedRequest(salazar)).json()).world;
   const invite=Object.values(own.entities).find(entity=>entity.type==='teeInvite');
   assert.equal(invite.member,'m-juan');
   assert.equal(Object.values(own.entities).filter(entity=>entity.type==='teeInvite').length,1);
   assert.equal(Object.values(own.entities).find(entity=>entity.type==='reservation'&&entity.member==='m2'),undefined);
   assert.equal((await scopedAction(salazar,'member','teeReply',{id:invite.id,state:'Aceptada'})).status,200);
-  const lunch=await scopedAction(ortega,'member','dining',{
-    site:'hoyo',start:'2027-07-16T13:00:00-05:00',duration:90,guests:3
-  });
+  const lunchInput={site:'hoyo',start:'2027-07-16T13:00:00-05:00',duration:90,guests:3,tee:golfId,participants:['m-juan','m-pedro']};
+  assert.equal((await scopedAction(ortega,'member','dining',lunchInput)).status,409);
+  assert.equal((await scopedAction(salazar,'member','dining',lunchInput)).status,409);
+  const pedroAgenda=(await (await scopedRequest(velez)).json()).world;
+  const pedroInvite=Object.values(pedroAgenda.entities).find(entity=>entity.type==='teeInvite');
+  assert.equal((await scopedAction(velez,'member','teeReply',{id:pedroInvite.id,state:'Aceptada'})).status,200);
+  const lunch=await scopedAction(ortega,'member','dining',lunchInput);
   assert.equal(lunch.status,200);
   const lunchWorld=(await lunch.json()).world;
   const meal=lunchWorld.entities[lunchWorld.events[0].subject];
+  assert.deepEqual(meal.participants,['m1','m-juan','m-pedro']);
+  const pedroLunch=(await (await scopedRequest(velez)).json()).world.entities[meal.id];
+  assert.deepEqual(pedroLunch.participants,['m-pedro']);
+  assert.equal(pedroLunch.start,meal.start);
   const dinner=await scopedAction(ortega,'member','dining',{
     site:'snack',start:'2027-07-16T19:30:00-05:00',duration:90,guests:3,participants:['m2']
   });
@@ -413,6 +423,16 @@ try {
   await memberPage.getByRole('button',{name:'Entrar',exact:true}).click();
   await memberPage.getByRole('heading',{name:'Juan Salazar',exact:true}).waitFor();
   assert.equal(await memberPage.getByLabel('Perfil de socio de demostración').count(),0);
+  await memberPage.getByText('Reserva de mesa · Hoyo 19',{exact:true}).waitFor();
+  assert.equal(await memberPage.getByRole('button',{name:'Abrir mi carta',exact:true}).count(),0);
+  const organizerPage=await (await browser.newContext()).newPage();
+  await organizerPage.goto(frontend);
+  await organizerPage.getByLabel('Código de la demostración').fill(ortega.key);
+  await organizerPage.getByRole('button',{name:'Entrar',exact:true}).click();
+  await organizerPage.getByLabel('Comida después de golf').selectOption(golfId);
+  await organizerPage.getByRole('group',{name:'Socios de la salida'}).getByLabel('Juan Salazar').waitFor();
+  await organizerPage.getByRole('group',{name:'Socios de la salida'}).getByLabel('Pedro Vélez').waitFor();
+  await organizerPage.context().close();
   const frontDesk=await scopedActor('Membresías','community','membership');
   const roster=(await (await scopedRequest(frontDesk)).json()).world;
   assert.ok(roster.entities.m1);
