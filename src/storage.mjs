@@ -22,7 +22,7 @@ async function transact(mode, update) {
           for(const person of scenarioParticipants)value.entities[person.id]??=structuredClone(person);
           value.entities.m1.familyId='family-ortega';
         }
-        if(!value.entities.ctgc)addOrganizationSeed(value.entities);
+        addOrganizationSeed(value.entities);
         if(update){
           value=update(value);
           store.put(value,'current');

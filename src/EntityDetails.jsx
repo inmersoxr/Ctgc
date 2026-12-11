@@ -48,7 +48,7 @@ export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClo
     </header>
     {visible&&<div className="entity-body">
       <dl>{details.map(([key,value])=><div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
-      {where&&role!=='member'&&<button className="outline" onClick={()=>onMap(where)}><MapPin size={16}/> Localizar en 3D</button>}
+      {where&&onMap&&role!=='member'&&<button className="outline" onClick={()=>onMap(where)}><MapPin size={16}/> Localizar en 3D</button>}
       <h3>Entidades relacionadas</h3>
       <RelationshipList {...{w,id,role,onOpen,memberId}}/>
       <h3><Clock3 size={16}/> Historial</h3>

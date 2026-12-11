@@ -35,7 +35,7 @@ export function operationBatch(before, after) {
   }
   return {
     request_id:event.id,source:'ctgc-demo-operations',evidence_kind:'asserted',
-    provenance:{revision:event.revision,action:event.action,role:event.role},
+    provenance:{revision:event.revision,action:event.action,role:event.role,...(event.actor?{participant:event.actor}:{})},
     entities:[...entities.values()],relations
   };
 }

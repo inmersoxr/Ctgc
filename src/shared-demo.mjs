@@ -34,6 +34,10 @@ async function request(path,access,command) {
 }
 
 export async function openDemo(access) {
+  if (access.startsWith('invite-')) {
+    const acceptance=await request('/api/demo/participants/accept',access,{});
+    access=acceptance.key;
+  }
   const result = await request('/api/demo',access);
   sessionStorage.setItem(keyName,access);
   key = access;
@@ -73,4 +77,17 @@ export async function writeDemo(role,action,data,context) {
     if (error.status && error.status < 500) throw error;
     return request('/api/demo/actions',guestTableId?tableKey:key,command);
   }
+}
+
+
+export function listParticipants() {
+  return request('/api/demo/participants',key);
+}
+
+export function inviteParticipant(data) {
+  return request('/api/demo/participants/invite',key,data);
+}
+
+export function revokeParticipant(id) {
+  return request('/api/demo/participants/revoke',key,{id});
 }

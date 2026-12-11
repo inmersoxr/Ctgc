@@ -1,7 +1,9 @@
 import {DurableObject} from 'cloudflare:workers';
 import {apply,roles,seed} from '../src/world.mjs';
+import {addOrganizationSeed} from '../src/organization.mjs';
 import {coreClient} from './entity-core.mjs';
 import {operationBatch} from './demo-projection.mjs';
+import {findParticipant,grantRequest,installParticipantAccess,participantActive,participantCanAct,participantWorld} from './participant-access.mjs';
 import {findTableAccess,installTableAccess,issueTableAccess,tableCanAct,tableRoute,tableWorld} from './table-access.mjs';
 
 const json = (value,status=200) => Response.json(value,{status});
@@ -39,9 +41,10 @@ async function route(request,env) {
   if (origin && origin !== env.CTGC_FRONTEND_ORIGIN) return fail('Origen no autorizado.',403);
   const path = new URL(request.url).pathname;
   const table = tableRoute.test(path);
-  if (!table && !['/api/demo','/api/demo/actions','/api/demo/core'].includes(path)) return fail('Ruta inexistente.',404);
+  const participant = /^\/api\/demo\/participants(?:\/(?:invite|accept|revoke))?$/.test(path);
+  if (!table && !participant && !['/api/demo','/api/demo/actions','/api/demo/core'].includes(path)) return fail('Ruta inexistente.',404);
   if (request.method === 'OPTIONS') return new Response(null,{status:204});
-  const method = table || path.endsWith('/actions') ? 'POST' : 'GET';
+  const method = table || path.endsWith('/actions') || (participant && !path.endsWith('/participants')) ? 'POST' : 'GET';
   if (request.method !== method) return fail('Método no permitido.',405);
   try {
     return await env.CTGC.getByName('ctgc-demo').fetch(request);
@@ -60,16 +63,24 @@ export class ClubDemo extends DurableObject {
       CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, command TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL);`);
     installTableAccess(this.sql);
+    installParticipantAccess(this.sql);
   }
 
   snapshot() {
     const saved = this.sql.exec('SELECT payload FROM world WHERE id=1').toArray()[0];
-    return saved ? JSON.parse(saved.payload) : seed();
+    if (!saved) return seed();
+    const world=JSON.parse(saved.payload);
+    addOrganizationSeed(world.entities);
+    return world;
   }
 
-  state(session) {
+  state(session,actor) {
     const {operations,...world} = this.snapshot();
     if (session) return json({world:tableWorld(world,session),sessionId:session.id});
+    if (actor) {
+      const {person,name,role,unit}=actor;
+      return json({world:participantWorld(world,actor),participant:{id:person,name,role,unit}});
+    }
     const {count} = this.sql.exec('SELECT count(*) AS count FROM outbox').one();
     return json({world,corePending:count});
   }
@@ -78,9 +89,13 @@ export class ClubDemo extends DurableObject {
     const path = new URL(request.url).pathname;
     const table = path.match(tableRoute);
     if (table) return issueTableAccess(this.storage,this.snapshot(),table[1],request);
+    if (path==='/api/demo/participants/accept') return grantRequest(this.storage,this.snapshot(),request,path,false,null);
     const presenter = await authorized(request,this.env);
-    const session = presenter ? null : await findTableAccess(this.sql,request.headers.get('Authorization')??'');
-    if (!presenter && !session) return fail('Ingresa el código de acceso de la demostración.',401);
+    const header = request.headers.get('Authorization')??'';
+    const session = presenter ? null : await findTableAccess(this.sql,header);
+    const participant = presenter || session ? null : await findParticipant(this.sql,header);
+    if (!presenter && !session && !participant) return fail('Ingresa el código de acceso de la demostración.',401);
+    if (path.startsWith('/api/demo/participants')) return grantRequest(this.storage,this.snapshot(),request,path,presenter,participant);
     if (path === '/api/demo/core') {
       if (!presenter) return fail('Esta consulta está reservada para la administración.',403);
       try {
@@ -90,7 +105,7 @@ export class ClubDemo extends DurableObject {
         return fail('Entity Core no confirmó la conexión.',503);
       }
     }
-    if (request.method === 'GET') return this.state(session);
+    if (request.method === 'GET') return this.state(session,participant);
     const input = await request.text();
     if (encoder.encode(input).length > 16384) return fail('Operación demasiado grande.',413);
     let command;
@@ -104,14 +119,17 @@ export class ClubDemo extends DurableObject {
     if (session && role!=='member') return fail('La sesión solo autoriza el servicio de esta mesa.',403);
     const {memberId,tableId,tableSession} = context ?? {};
     const actor = session ? {tableId:session.table_id,tableSession:session.id}
+      : participant ? {unitId:participant.unit,participantId:participant.person}
       : tableId ? {tableId,tableSession} : {memberId};
     const normalized = JSON.stringify({role,action,data,actor});
     // Schedule before the transaction. An alarm never sees uncommitted SQLite writes.
     if (await this.storage.getAlarm() === null) await this.storage.setAlarm(Date.now()+3000);
     return this.storage.transactionSync(()=>{
+      if (participant && !participantActive(this.sql,participant)) return fail('El acceso fue revocado.',401);
       const previous = this.sql.exec('SELECT command FROM actions WHERE id=?',id).toArray()[0];
-      if (previous) return previous.command === normalized ? this.state(session) : fail('Operación repetida con otros datos.',409);
+      if (previous) return previous.command === normalized ? this.state(session,participant) : fail('Operación repetida con otros datos.',409);
       const before = this.snapshot();
+      if (participant && !participantCanAct(before,participant,role,action,data)) return fail('Esta identidad no tiene autorización para esta unidad.',403);
       if (session && !tableCanAct(before,session,action,data)) return fail('La sesión solo autoriza operaciones de esta mesa.',403);
       if (role==='member' && (actor.tableId
         ? typeof actor.tableId !== 'string' || !Object.hasOwn(before.entities,actor.tableId) || before.entities[actor.tableId]?.type!=='table' || typeof actor.tableSession!=='string' || !uuid.test(actor.tableSession)
@@ -128,7 +146,7 @@ export class ClubDemo extends DurableObject {
       this.sql.exec('INSERT INTO actions VALUES (?,?)',id,normalized);
       this.sql.exec('INSERT INTO world VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',JSON.stringify(after));
       this.sql.exec('INSERT INTO outbox VALUES (?,?)',after.revision,JSON.stringify(batch));
-      return this.state(session);
+      return this.state(session,participant);
     });
   }
 

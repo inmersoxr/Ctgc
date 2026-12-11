@@ -499,8 +499,8 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(!list(w,'organization').some(e=>e.parent===parent.id&&e.name.toLowerCase()===name.toLowerCase()),'Ya existe una unidad con ese nombre en este contexto.');
     subject=add('organization',name,{parent:parent.id,category:parent.id==='ctgc'?'Departamento':'Unidad'});
   }
-  if(action==='budget') subject=add('budget',text(data.name),{amount:qty(data.amount,1000000)*100,state:'Aprobado'});
-  if(action==='document') subject=add('document',text(data.name),{state:'Vigente'});
+  if(action==='budget') subject=add('budget',text(data.name),{amount:qty(data.amount,1000000)*100,state:'Aprobado',unit:context.unitId});
+  if(action==='document') subject=add('document',text(data.name),{state:'Vigente',unit:context.unitId});
   if(action==='previewDish'){
     subject=get(data.id,'dish');
     if(guestAtTable)check(subject.site===get(context.tableId,'table').site,'El plato no corresponde al establecimiento.');
@@ -532,6 +532,6 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   check(subject,'Operación inválida.');
   w.revision++;
   w.operations[key]=subject.id;
-  w.events.unshift({id:key,subject:subject.id,name:subject.name,action,role,actor:guestAtTable?context.tableId:role==='member'?memberId:undefined,at:now,revision:w.revision});
+  w.events.unshift({id:key,subject:subject.id,name:subject.name,action,role,actor:guestAtTable?context.tableId:role==='member'?memberId:context.participantId,at:now,revision:w.revision});
   return w;
 }

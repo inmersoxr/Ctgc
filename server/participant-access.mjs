@@ -1,0 +1,176 @@
+import {participantRoles} from '../src/participant-roles.mjs';
+import {isSport,list} from '../src/world.mjs';
+import {fingerprint} from './table-access.mjs';
+
+const day = 86400000;
+const selectGrants = `SELECT g.id,g.person,p.name,g.role,g.unit,g.issuer,g.expires,g.accepted,g.revoked
+  FROM participant_grants g JOIN participant_people p ON g.person=p.id`;
+const json = (value,status=200)=>Response.json(value,{status});
+const denied = ()=>json({error:'Esta identidad no tiene autorización para esta unidad.'},403);
+const invalid = ()=>json({error:'La invitación no está disponible o ya fue utilizada.'},401);
+
+export function installParticipantAccess(sql) {
+  sql.exec(`CREATE TABLE IF NOT EXISTS participant_people (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS participant_grants (
+    id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES participant_people(id), role TEXT NOT NULL, unit TEXT NOT NULL, issuer TEXT,
+    invite TEXT UNIQUE, expires INTEGER NOT NULL, accepted INTEGER, revoked INTEGER,
+    session TEXT UNIQUE, session_expires INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS participant_audit (
+    grant_id TEXT NOT NULL REFERENCES participant_grants(id),
+    event TEXT NOT NULL, actor TEXT, occurred_at INTEGER NOT NULL
+  );`);
+}
+
+function within(world,current,unit) {
+  const visited = new Set();
+  while (current && !visited.has(current) && world.entities[current]?.type==='organization') {
+    if (current===unit) return true;
+    visited.add(current);
+    current = world.entities[current].parent;
+  }
+  return false;
+}
+
+function belongs(world,entity,unit) {
+  if (!entity) return false;
+  if (entity.type==='receipt') entity=world.entities[entity.order];
+  if (!entity) return false;
+  const parent = entity.type==='organization' ? entity.id : entity.unit??world.entities[entity.site]?.unit;
+  return within(world,parent,unit);
+}
+
+function active(sql,grant,visited=new Set()) {
+  if (!grant || grant.revoked || visited.has(grant.id)) return false;
+  if (!grant.issuer) return true;
+  visited.add(grant.id);
+  const parent = sql.exec(selectGrants+' WHERE g.id=?',grant.issuer).toArray()[0];
+  return Boolean(parent?.accepted) && active(sql,parent,visited);
+}
+
+export function participantActive(sql,actor) {
+  const current = sql.exec(selectGrants+' WHERE g.id=?',actor.id).toArray()[0];
+  return active(sql,current);
+}
+
+export async function findParticipant(sql,header) {
+  if (!/^Bearer participant-[\da-f-]{72}$/.test(header)) return null;
+  const digest = await fingerprint(header.slice(7));
+  const record = sql.exec(selectGrants+' WHERE g.session=? AND g.session_expires>?',digest,Date.now()).toArray()[0];
+  return active(sql,record) ? record : null;
+}
+
+function canGrant(world,presenter,actor,unit,role) {
+  if (!participantRoles.includes(role) || world.entities[unit]?.type!=='organization') return false;
+  if (role!=='manager' && !list(world,'site').some(site=>within(world,site.unit,unit)&&
+    (role==='sports'?isSport(site):site.category==='Gastronomía'))) return false;
+  if (presenter) return true;
+  return actor?.role==='manager' && within(world,unit,actor.unit) && (role!=='manager'||unit!==actor.unit);
+}
+
+export async function grantRequest(storage,world,request,path,presenter,actor) {
+  const sql=storage.sql;
+  if (path.endsWith('/accept')) {
+    const value = request.headers.get('Authorization')??'';
+    if (!/^Bearer invite-[\da-f-]{72}$/.test(value)) return invalid();
+    const invite = await fingerprint(value.slice(7));
+    const key = 'participant-'+crypto.randomUUID()+crypto.randomUUID();
+    const digest = await fingerprint(key);
+    return storage.transactionSync(()=>{
+      const grant = sql.exec(selectGrants+' WHERE g.invite=?',invite).toArray()[0];
+      const now = Date.now();
+      if (!active(sql,grant) || grant.accepted || grant.expires<=now) return invalid();
+      sql.exec('UPDATE participant_grants SET accepted=?, invite=NULL, session=?, session_expires=? WHERE id=?',
+        now,digest,now+7*day,grant.id);
+      sql.exec('INSERT INTO participant_audit VALUES (?,?,?,?)',grant.id,'accepted',grant.person,now);
+      return json({key,participant:{id:grant.person,name:grant.name,role:grant.role,unit:grant.unit}});
+    });
+  }
+  if (!presenter && actor?.role!=='manager') return denied();
+  if (request.method==='GET') {
+    const rows = sql.exec(selectGrants+' ORDER BY g.expires DESC').toArray();
+    return json({grants:rows.filter(grant=>presenter||grant.issuer===actor.id).map(grant=>({
+      ...grant, effective:active(sql,grant)
+    }))});
+  }
+  const input = await request.text();
+  if (input.length>4096) return json({error:'La solicitud supera el tamaño admitido.'},413);
+  let data;
+  try { data=JSON.parse(input); } catch { return json({error:'Solicitud inválida.'},400); }
+  if (path.endsWith('/revoke')) {
+    if (typeof data?.id!=='string') return denied();
+    return storage.transactionSync(()=>{
+      const target = sql.exec('SELECT id,issuer,revoked FROM participant_grants WHERE id=?',data.id).toArray()[0];
+      if (!target || (!presenter && (target.issuer!==actor.id||!participantActive(sql,actor)))) return denied();
+      if (!target.revoked) {
+        const now=Date.now();
+        sql.exec('UPDATE participant_grants SET revoked=?,invite=NULL,session=NULL WHERE id=?',now,target.id);
+        sql.exec('INSERT INTO participant_audit VALUES (?,?,?,?)',target.id,'revoked',actor?.person??null,now);
+      }
+      return json({revoked:true});
+    });
+  }
+  const name = typeof data?.name==='string' ? data.name.trim() : '';
+  const {unit,role}=data??{};
+  if (!name || name.length>100 || typeof unit!=='string'||typeof role!=='string') return json({error:'Ingresa un nombre, perfil y unidad válidos.'},400);
+  if (!canGrant(world,presenter,actor,unit,role)) return denied();
+  const key = 'invite-'+crypto.randomUUID()+crypto.randomUUID();
+  const digest = await fingerprint(key);
+  return storage.transactionSync(()=>{
+    if (!presenter && !participantActive(sql,actor)) return denied();
+    const id=crypto.randomUUID(), person=crypto.randomUUID(), now=Date.now(), expires=now+day;
+    sql.exec('INSERT INTO participant_people VALUES (?,?)',person,name);
+    sql.exec('INSERT INTO participant_grants(id,person,role,unit,issuer,invite,expires) VALUES (?,?,?,?,?,?,?)',
+      id,person,role,unit,actor?.id??null,digest,expires);
+    sql.exec('INSERT INTO participant_audit VALUES (?,?,?,?)',id,'invited',actor?.person??null,now);
+    return json({id,key,expires},201);
+  });
+}
+
+const operationalTypes = {
+  manager:['organization','site','budget','document','entry'],
+  food:['organization','site','dish','table','order','review','task'],
+  waiter:['organization','site','dish','table','order','service','dining'],
+  kitchen:['organization','site','dish','table','order'],
+  pos:['organization','site','dish','table','order','receipt'],
+  sports:['organization','site','reservation','session','task','staff']
+};
+
+export function participantWorld(world,actor) {
+  const types = operationalTypes[actor.role];
+  const visible = Object.values(world.entities).filter(entity=>types.includes(entity.type)&&belongs(world,entity,actor.unit));
+  const ingredients = new Set(visible.filter(e=>e.type==='dish').flatMap(e=>Object.keys(e.recipe)));
+  for (const stock of list(world,'stock')) if (ingredients.has(stock.id)) visible.push(stock);
+  const entities = Object.fromEntries(visible.map(entity=>{
+    const {tableSession,member,...safe}=entity;
+    if (actor.role==='pos'&&member) safe.member=member;
+    if (actor.role==='sports'&&safe.type==='session') {
+      safe.enrolledCount=list(world,'enrollment').filter(enrollment=>enrollment.session===safe.id).length;
+    }
+    return [safe.id,safe];
+  }));
+  return {revision:world.revision,entities,events:world.events.filter(event=>Object.hasOwn(entities,event.subject))};
+}
+
+const actionTypes = {
+  food:{previewDish:'dish',menu:'dish',pauseDish:'dish'},
+  waiter:{table:'table',checkInDining:'dining',modify:'order',serve:'service',deliver:'order'},
+  kitchen:{releaseOrder:'order',prepare:'order',ready:'order'},
+  pos:{pay:'order'},
+  sports:{cancel:'reservation',reschedule:'reservation'}
+};
+
+export function participantCanAct(world,actor,role,action,data) {
+  if (role!==actor.role) return false;
+  const matches=(id,type)=>typeof id==='string' && world.entities[id]?.type===type && belongs(world,world.entities[id],actor.unit);
+  if (role==='manager') return ['budget','document'].includes(action) || (action==='newUnit'&&matches(data.parent,'organization'));
+  if (role==='sports' && action==='reserve') return matches(data.site,'site');
+  if (role==='sports' && action==='schedule') return matches(data.site,'site')&&matches(data.staff,'staff');
+  if (role==='sports' && action==='reschedule' && !matches(data.site,'site')) return false;
+  if (role==='pos' && action==='close') return matches(data.site,'site');
+  if (role==='waiter' && action==='order') return !data.member&&!data.dining&&matches(data.table,'table')&&
+    Array.isArray(data.lines)&&data.lines.every(line=>matches(line?.id,'dish'));
+  if (role==='food' && action==='advance') return matches(data.id,'task');
+  const type = actionTypes[role]?.[action];
+  return typeof type==='string' && matches(data.id,type);
+}

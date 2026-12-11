@@ -120,6 +120,62 @@ try {
   assert.equal((await repeat.json()).world.revision,world.revision);
   await page.reload();
   await page.getByText('Liquidado',{exact:true}).first().waitFor();
+  console.log('Mesa y cocina en dos sesiones independientes, reservas concurrentes, recarga y proyección al Core verificadas.');
+  const addGrant = (token,name,unit,role)=>request('/api/demo/participants/invite',{method:'POST',
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({name,unit,role})});
+  const accept = token=>request('/api/demo/participants/accept',{method:'POST',headers:{Authorization:'Bearer '+token}});
+  const grant = await (await addGrant(access,'Responsable de Gastronomía','gastronomy','manager')).json();
+  const manager = await (await accept(grant.key)).json();
+  assert.equal((await accept(grant.key)).status,401);
+  const hoyo = await (await addGrant(manager.key,'Responsable de Hoyo 19','restaurant-hoyo','manager')).json();
+  const assigned = await (await accept(hoyo.key)).json();
+  assert.equal((await addGrant(assigned.key,'Fuera de ámbito','restaurant-snack','food')).status,403);
+  assert.equal((await addGrant(assigned.key,'Fuera de ámbito','tennis-team','sports')).status,403);
+  const cook = await (await addGrant(assigned.key,'Chef de Hoyo 19','restaurant-hoyo','kitchen')).json();
+  const cookPage = await (await browser.newContext()).newPage();
+  await cookPage.goto(frontend);
+  await cookPage.getByLabel('Código de la demostración').fill(cook.key);
+  await cookPage.getByRole('button',{name:'Entrar',exact:true}).click();
+  await cookPage.getByRole('heading',{name:'Chef / KDS',exact:true}).waitFor();
+  assert.equal(await cookPage.getByRole('button',{name:'Aplicaciones',exact:true}).count(),0);
+  assert.deepEqual(await cookPage.getByLabel('Establecimiento').locator('option').allTextContents(),['Hoyo 19']);
+  const snack = await (await addGrant(manager.key,'Administrador del Snack Bar','restaurant-snack','food')).json();
+  const snackActor = await (await accept(snack.key)).json();
+  const scopedRequest = (actor,path='/api/demo',data)=>request(path,{
+    method:data?'POST':'GET',
+    headers:{Authorization:'Bearer '+actor.key,'Content-Type':'application/json'},
+    body:data?JSON.stringify(data):undefined
+  });
+  const snackView = await (await scopedRequest(snackActor)).json();
+  assert.equal(snackView.world.entities.steak,undefined);
+  assert.ok(snackView.world.entities.fruits);
+  const changePrice = (actor,id,role='food')=>scopedRequest(actor,'/api/demo/actions',{
+    id:randomUUID(),role,action:'menu',data:{id,price:800},context:{unitId:'ctgc'}
+  });
+  assert.equal((await changePrice(snackActor,'steak')).status,403);
+  assert.equal((await changePrice(snackActor,'fruits','manager')).status,403);
+  assert.equal((await changePrice(snackActor,'fruits')).status,200);
+  assert.equal((await scopedRequest(manager,'/api/demo/participants/revoke',{id:hoyo.id})).status,200);
+  await cookPage.getByLabel('Código de la demostración').waitFor();
+  assert.equal((await scopedRequest(snackActor)).status,200);
+  const department=await action('manager','newUnit',{parent:'ctgc',name:'Servicios de prueba'});
+  assert.equal(department.status,200);
+  const dept=(await department.json()).world.events[0].subject;
+  const deptInvite=await (await addGrant(access,'Responsable de servicios',dept,'manager')).json();
+  const deptActor=await (await accept(deptInvite.key)).json();
+  const scopedAction=(actor,role,verb,data)=>scopedRequest(actor,'/api/demo/actions',{
+    id:randomUUID(),role,action:verb,data
+  });
+  assert.equal((await scopedAction(deptActor,'manager','newUnit',{parent:dept,name:'Coordinación'})).status,200);
+  assert.equal((await scopedAction(deptActor,'manager','newUnit',{parent:'gastronomy',name:'No autorizada'})).status,403);
+  const trainerInvite=await (await addGrant(access,'Entrenador de Tenis','tennis-team','sports')).json();
+  const trainer=await (await accept(trainerInvite.key)).json();
+  const classInput={site:'tenis',staff:'coach-tenis',name:'Clase introductoria',kind:'Clase',
+    start:'2027-07-13T18:00:00Z',duration:60,guests:4};
+  assert.equal((await scopedAction(trainer,'sports','schedule',{...classInput,staff:'e1'})).status,403);
+  assert.equal((await scopedAction(trainer,'sports','schedule',{...classInput,site:'golf'})).status,403);
+  assert.equal((await scopedAction(trainer,'sports','schedule',classInput)).status,200);
+
   let pending = -1;
   for (let i=0;i<30;i++) {
     pending=(await (await request('/api/demo',{headers})).json()).corePending;
@@ -129,7 +185,9 @@ try {
   assert.equal(pending,0,'Las operaciones deben salir de la cola al quedar confirmadas en Core.');
   assert.ok(delivered.some(b=>b.entities.some(e=>e.type==='Order'&&e.state.state==='Listo')));
   assert.ok(delivered.some(b=>b.relations.some(e=>e.type==='located_in'&&e.target.key==='tenis')));
-  console.log('Mesa y cocina en dos sesiones independientes, reservas concurrentes, recarga y proyección al Core verificadas.');
+  assert.ok(delivered.some(batch=>batch.provenance.action==='schedule'&&batch.provenance.participant===trainer.participant.id));
+  console.log('Delegación, aceptación única, acceso por restaurante y revocación en cascada verificados.');
+
 } finally {
   await browser?.close();
   preview?.kill();

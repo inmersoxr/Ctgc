@@ -24,6 +24,9 @@ export const siteUnits={
 
 export function addOrganizationSeed(entities){
   for(const [id,name,parent,category] of organizationUnits)entities[id]??={id,name,parent,category,type:'organization'};
+  const coach='coach-tenis';
+  entities[coach]??={id:coach,type:'staff',name:'Daniela Vintimilla',department:'Deportes',
+    unit:'tennis-team',shift:'08:00 – 16:00',state:'Programado'};
   for(const [id,unit] of Object.entries(siteUnits)){
     if(entities[id])entities[id].unit??=unit;
   }
