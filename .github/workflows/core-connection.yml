@@ -1,0 +1,25 @@
+name: CTGC active Core connection
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  connection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the active Core through the CTGC Worker
+        env:
+          CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
+          CTGC_DEMO_KEY: ${{ secrets.CTGC_DEMO_KEY }}
+        run: |
+          export CTGC_DEMO_KEY="$(node scripts/demo-key.mjs)"
+          echo "::add-mask::$CTGC_DEMO_KEY"
+          unset CTGC_ENTITY_TOKEN
+          node scripts/core-connection.mjs
