@@ -294,20 +294,20 @@ function DepartmentTasks({w,run,department}) {
     <button className="outline" onClick={()=>run('advance',{id:e.id})}>{nextTask[e.state]}</button>
   </>}/>;
 }
-function TaskBoard({w,role,run}) {
+function TaskBoard({w,role,run,participant}) {
   const department={maintenance:'Mantenimiento',cleaning:'Limpieza',security:'Seguridad'}[role];
   return <div className="work-grid">
     {role!=='security'&&<Card title={role==='maintenance'?'Nueva orden de trabajo':'Asignar tarea'} icon={Wrench}><Form label="Crear tarea" onSubmit={d=>run('task',d)}>
-      <Field name="name" label="Descripción"/><Field name="site" label="Instalación" options={opts(list(w,'site'))}/><Field name="assignee" label="Responsable" options={opts(list(w,'staff'))}/>{role==='maintenance'&&<Field name="asset" label="Activo" required={false} options={[[ '', 'Instalación general' ],...opts(list(w,'asset'))]}/>}
+      <Field name="name" label="Descripción"/><Field name="site" label="Instalación" options={opts(list(w,'site'))}/><Field name="assignee" label="Responsable" required={!participant} options={[...(participant?[['','Sin asignar']]:[]),...opts(list(w,'staff'))]}/>{role==='maintenance'&&<Field name="asset" label="Activo" required={false} options={[[ '', 'Instalación general' ],...opts(list(w,'asset'))]}/>}
       {role==='cleaning'&&<Field name="procedure" label="Procedimiento" options={['Limpieza rutinaria','Desinfección','Limpieza tras evento']}/>}<label className="check"><input type="checkbox" name="blocking"/> Bloquear disponibilidad</label>
     </Form></Card>}
     <Records w={w} type="task" title="Órdenes y tareas" filter={e=>!department||e.department===department} actions={e=>nextTask[e.state]&&<button className="outline" onClick={()=>run('advance',{id:e.id})}>{nextTask[e.state]}</button>}/>
     {role==='maintenance'&&<Records w={w} type="asset" title="Registro de activos"/>}
   </div>;
 }
-function Security({w,run,selected,select,go}) {
+function Security({w,run,selected,select,go,participant}) {
   const openEntity=useContext(EntityContext);
-  const [site,setSite]=useState(w.entities[selected]?.site||'entrada');
+  const [site,setSite]=useState(w.entities[selected]?.site||(w.entities.entrada?'entrada':list(w,'site')[0]?.id));
   const cameras=list(w,'camera');
   return <>
   <Card title="Seguridad por instalación" icon={ShieldCheck} action={<button className="outline" onClick={()=>openEntity(site)}>Abrir ficha del lugar</button>}>
@@ -317,16 +317,16 @@ function Security({w,run,selected,select,go}) {
     </div>
   </Card>
   <Card title="Centro de videovigilancia"  icon={Camera} action={<span className="live"><i/> CCTV simulado</span>}>
-    <div className="camera-wall">{cameras.map(e=><article key={e.id} className={selected===e.id?'selected-camera':''}><div className="camera-feed"><video muted loop playsInline controls preload="metadata" src={import.meta.env.BASE_URL+'media/'+e.stream+'.webm'}/><span>● SIMULACIÓN</span></div><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{e.state} · {e.coverage}</small><button className="link" onClick={()=>{select(e.id);go('ops',e.id);}}><MapPin size={14}/> Localizar en 3D</button></article>)}</div>
+    <div className="camera-wall">{cameras.map(e=><article key={e.id} className={selected===e.id?'selected-camera':''}><div className="camera-feed"><video muted loop playsInline controls preload="metadata" src={import.meta.env.BASE_URL+'media/'+e.stream+'.webm'}/><span>● SIMULACIÓN</span></div><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{e.state} · {e.coverage}</small>{!participant&&<button className="link" onClick={()=>{select(e.id);go('ops',e.id);}}><MapPin size={14}/> Localizar en 3D</button>}</article>)}</div>
   </Card><div className="work-grid"><Card title="Percepción y telemetría" icon={Radio}><Form label="Emitir observación" onSubmit={d=>run('observe',d)}>
     <Field name="camera" label="Fuente" options={opts([...cameras,...list(w,'sensor')])} defaultValue={selected}/><Field name="kind" label="Medición" options={['Conteo anónimo','Ocupación','Flujo agregado','Congestión','Estacionamiento','Temperatura','Incidencia','Fuera de servicio']}/><Field name="value" label="Lectura simulada" type="number" min={1} defaultValue={12}/>
   </Form></Card><Card title="Observaciones" icon={Activity}><Rows data={list(w,'observation')} render={e=><><div className="row-main"><b>{e.name} · {e.value}</b><small>{w.entities[e.source].name} · {dates.format(new Date(e.at))} · {e.confidence*100}% de confianza simulada</small></div><Tag>{e.state}</Tag>{e.state==='Observada'&&<Form label="Confirmar y asignar" onSubmit={d=>run('confirm',{...d,id:e.id})}>
     <Field name="department" label="Equipo" options={['Seguridad','Mantenimiento','Limpieza']}/>
     <label className="check"><input type="checkbox" name="blocking"/> Bloquear la instalación durante la intervención</label>
   </Form>}</>}/></Card>
-  <Card title="Validación de acceso" icon={ShieldCheck}><Form label="Validar código" onSubmit={d=>run('access',d)}><Field name="code" label="Código de invitación o carnet"/></Form></Card>
+  {!participant&&<><Card title="Validación de acceso" icon={ShieldCheck}><Form label="Validar código" onSubmit={d=>run('access',d)}><Field name="code" label="Código de invitación o carnet"/></Form></Card>
   <Records w={w} type="invite" title="Invitaciones de acceso"  actions={e=>e.state!=='Salió'&&<button className="outline" onClick={()=>run('access',{id:e.id})}>{e.state==='Invitado'?'Validar entrada':'Registrar salida'}</button>}/>
-  <Records w={w} type="access" title="Historial de accesos"/>
+  <Records w={w} type="access" title="Historial de accesos"/></>}
   </div><TaskBoard w={w} role="security" run={run}/></>;
 }
 function WeddingDesk({w,role,run}) {
@@ -426,7 +426,7 @@ function EventResults({world}) {
 }
 
 function Management({w,role,run,participant}) {
-  if(role==='maintenance'||role==='cleaning')return <TaskBoard {...{w,role,run}}/>;
+  if(role==='maintenance'||role==='cleaning')return <TaskBoard {...{w,role,run,participant}}/>;
   const config={
     membership:['Alta familiar','member',[['name','Nombre del socio'],['family','Familia']]],
     finance:['Registrar egreso','journal',[['name','Concepto'],['amount','USD','number'],['budget','Presupuesto asociado',[['','Sin asociar'],...opts(list(w,'budget'))],undefined,false],
@@ -613,7 +613,7 @@ function App(){
       {role==='member'&&!tableContext&&<><div className="member-banner" style={{backgroundImage:'linear-gradient(90deg,#111a13e8,#111a1322),url('+import.meta.env.BASE_URL+'media/tennis.webp)'}}><div><small>CUENCA TENIS & GOLF CLUB</small><h2>{w.entities[memberId]?.name??'Socio'}</h2><p>Consulta tus reservas y servicios del club.</p></div><label className="field">Perfil del escenario<select aria-label="Perfil de socio de demostración" value={memberId} onChange={e=>{setMemberId(e.target.value);setMeal(null);setEntityStack([]);}}>{opts(list(w,'member')).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label></div><nav className="tabs">{[['agenda','Agenda'],['reservas','Reservas deportivas'],['social','Espacios sociales'],['carta','Gastronomía'],['familia','Carnet y familia'],['eventos','Eventos'],['3d','Recinto en 3D']].map(([id,label])=><button className={memberTab===id?'selected':''} key={id} onClick={()=>{setMeal(null);setMemberTab(id);}}>{label}</button>)}</nav>{memberTab==='agenda'&&<FamilyAgenda {...{w,run}} onDining={e=>{setMeal(e);setMemberTab('carta');}}/>}{memberTab==='reservas'&&<><Booking key={'sports-'+memberId} {...{w,run}} personal/><SportsActivities {...{w,role,run}}/></>}{memberTab==='social'&&<Booking key={'social-'+memberId} {...{w,run}} area="social" personal/>}{memberTab==='carta'&&<Food key={meal?.id||memberId} {...{w,role,run}} dining={meal}/>}{memberTab==='familia'&&<div className="work-grid"><Records w={w} type="member" title="Carnet digital" filter={e=>participantsFor(w,memberId).some(person=>person.id===e.id)}/><Invite {...{w,run}} personal/><Records w={w} type="agreement" title="Convenios"/></div>}{memberTab==='eventos'&&<><WeddingDesk {...{w,role,run}}/><Records w={w} type="event" title="Eventos del club"/></>}{memberTab==='3d'&&<Global {...{w,role,select,selected,run}} go={changeRole} spatialOnly/>}</>}
       {role==='sports'&&<><Booking {...{w,run}}/><SportsActivities {...{w,role,run}}/><Records w={w} type="tee" title="Salidas de golf"/></>}
       {['food','waiter','kitchen','pos'].includes(role)&&<Food key={role} {...{w,role,run}}/>}
-      {role==='security'&&<Security {...{w,run,selected,select}} go={changeRole}/>}
+      {role==='security'&&<Security {...{w,run,selected,select,participant}} go={changeRole}/>}
       {['manager','membership','finance','hr','purchase','events','cleaning','maintenance'].includes(role)&&<Management {...{w,role,run,participant}}/>}{role==='events'&&<><WeddingDesk {...{w,role,run}}/><Booking {...{w,run}} area="social"/></>}
       <footer>Entity Intelligent Club <span>Modelo referencial · datos simulados</span></footer>
     </main>

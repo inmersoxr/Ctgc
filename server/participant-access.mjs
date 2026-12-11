@@ -1,5 +1,6 @@
 import {participantRoles} from '../src/participant-roles.mjs';
 import {isSport,list} from '../src/world.mjs';
+import {containsOrganization,entityWithinOrganization} from '../src/organization.mjs';
 import {fingerprint} from './table-access.mjs';
 
 const day = 86400000;
@@ -20,24 +21,6 @@ export function installParticipantAccess(sql) {
     grant_id TEXT NOT NULL REFERENCES participant_grants(id),
     event TEXT NOT NULL, actor TEXT, occurred_at INTEGER NOT NULL
   );`);
-}
-
-function within(world,current,unit) {
-  const visited = new Set();
-  while (current && !visited.has(current) && world.entities[current]?.type==='organization') {
-    if (current===unit) return true;
-    visited.add(current);
-    current = world.entities[current].parent;
-  }
-  return false;
-}
-
-function belongs(world,entity,unit) {
-  if (!entity) return false;
-  if (entity.type==='receipt') entity=world.entities[entity.order];
-  if (!entity) return false;
-  const parent = entity.type==='organization' ? entity.id : entity.unit??world.entities[entity.site]?.unit;
-  return within(world,parent,unit);
 }
 
 function active(sql,grant,visited=new Set()) {
@@ -62,10 +45,12 @@ export async function findParticipant(sql,header) {
 
 function canGrant(world,presenter,actor,unit,role) {
   if (!participantRoles.includes(role) || world.entities[unit]?.type!=='organization') return false;
-  if (role!=='manager' && !list(world,'site').some(site=>within(world,site.unit,unit)&&
-    (role==='sports'?isSport(site):site.category==='Gastronomía'))) return false;
+  const sites=list(world,'site').filter(site=>containsOrganization(world.entities,site.unit,unit));
+  if (role==='sports'&&!sites.some(isSport)) return false;
+  if (['food','waiter','kitchen','pos'].includes(role)&&!sites.some(site=>site.category==='Gastronomía')) return false;
+  if (['cleaning','maintenance','security'].includes(role)&&!sites.length) return false;
   if (presenter) return true;
-  return actor?.role==='manager' && within(world,unit,actor.unit) && (role!=='manager'||unit!==actor.unit);
+  return actor?.role==='manager' && containsOrganization(world.entities,unit,actor.unit) && (role!=='manager'||unit!==actor.unit);
 }
 
 export async function grantRequest(storage,world,request,path,presenter,actor) {
@@ -133,12 +118,22 @@ const operationalTypes = {
   waiter:['organization','site','dish','table','order','service','dining'],
   kitchen:['organization','site','dish','table','order'],
   pos:['organization','site','dish','table','order','receipt'],
-  sports:['organization','site','reservation','session','task','staff']
+  sports:['organization','site','reservation','session','task','staff'],
+  hr:['organization','site','staff','task','entry'],
+  finance:['organization','site','entry','close','receipt','order','budget','event','task'],
+  cleaning:['organization','site','task','staff'],
+  maintenance:['organization','site','task','staff','asset','observation'],
+  security:['organization','site','camera','sensor','observation','task']
 };
 
 export function participantWorld(world,actor) {
   const types = operationalTypes[actor.role];
-  const visible = Object.values(world.entities).filter(entity=>types.includes(entity.type)&&belongs(world,entity,actor.unit));
+  const department={hr:'Recursos humanos',finance:'Contabilidad',cleaning:'Limpieza',
+    maintenance:'Mantenimiento',security:'Seguridad'}[actor.role];
+  const visible = Object.values(world.entities).filter(entity=>types.includes(entity.type)&&
+    entityWithinOrganization(world.entities,entity,actor.unit)&&
+    (entity.type!=='task'||!department||entity.department===department)&&
+    (actor.role!=='hr'||entity.type!=='entry'||Boolean(entity.staff)));
   const ingredients = new Set(visible.filter(e=>e.type==='dish').flatMap(e=>Object.keys(e.recipe)));
   for (const stock of list(world,'stock')) if (ingredients.has(stock.id)) visible.push(stock);
   const entities = Object.fromEntries(visible.map(entity=>{
@@ -157,12 +152,17 @@ const actionTypes = {
   waiter:{table:'table',checkInDining:'dining',modify:'order',serve:'service',deliver:'order'},
   kitchen:{releaseOrder:'order',prepare:'order',ready:'order'},
   pos:{pay:'order'},
-  sports:{cancel:'reservation',reschedule:'reservation'}
+  sports:{cancel:'reservation',reschedule:'reservation'},
+  hr:{staff:'staff',payroll:'staff',advance:'task'},
+  finance:{settle:'entry',advance:'task'},
+  cleaning:{advance:'task'},
+  maintenance:{advance:'task'},
+  security:{confirm:'observation',advance:'task'}
 };
 
 export function participantCanAct(world,actor,role,action,data) {
   if (role!==actor.role) return false;
-  const matches=(id,type)=>typeof id==='string' && world.entities[id]?.type===type && belongs(world,world.entities[id],actor.unit);
+  const matches=(id,type)=>typeof id==='string' && world.entities[id]?.type===type && entityWithinOrganization(world.entities,world.entities[id],actor.unit);
   if (role==='manager') return ['budget','document'].includes(action) || (action==='newUnit'&&matches(data.parent,'organization'));
   if (role==='sports' && action==='reserve') return matches(data.site,'site');
   if (role==='sports' && action==='schedule') return matches(data.site,'site')&&matches(data.staff,'staff');
@@ -171,6 +171,13 @@ export function participantCanAct(world,actor,role,action,data) {
   if (role==='waiter' && action==='order') return !data.member&&!data.dining&&matches(data.table,'table')&&
     Array.isArray(data.lines)&&data.lines.every(line=>matches(line?.id,'dish'));
   if (role==='food' && action==='advance') return matches(data.id,'task');
+  if (role==='security' && action==='observe') return matches(data.camera,'camera')||matches(data.camera,'sensor');
+  if (role==='hr' && action==='assign') return matches(data.id,'task')&&matches(data.staff,'staff');
+  if (role==='finance' && action==='close') return true;
+  if (role==='finance' && action==='journal') return (!data.budget||matches(data.budget,'budget'))&&
+    (!data.event||matches(data.event,'event'));
+  if (['cleaning','maintenance'].includes(role)&&action==='task') return matches(data.site,'site')&&
+    (!data.assignee||matches(data.assignee,'staff'))&&(!data.asset||matches(data.asset,'asset'));
   const type = actionTypes[role]?.[action];
   return typeof type==='string' && matches(data.id,type);
 }

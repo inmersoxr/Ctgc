@@ -242,6 +242,38 @@ try {
   const eventReservation=eventRecords.find(entity=>entity.type==='reservation');
   assert.equal(eventClosed.entities[eventReservation.id].state,'Completada');
   assert.ok(Object.values(eventClosed.entities).some(entity=>entity.type==='movement'&&entity.event===eventId&&entity.cost===960));
+  async function scopedActor(name,unit,role) {
+    const issued=await addGrant(access,name,unit,role);
+    assert.equal(issued.status,201);
+    const invite=await issued.json();
+    const joined=await accept(invite.key);
+    assert.equal(joined.status,200);
+    return joined.json();
+  }
+  const lookout=await scopedActor('Vigilancia local','tennis-team','security');
+  const surveillance=(await (await scopedRequest(lookout)).json()).world;
+  assert.ok(surveillance.entities['cam-tenis']);
+  assert.equal(surveillance.entities['cam-acceso'],undefined);
+  assert.equal(surveillance.entities.m1,undefined);
+  assert.equal((await scopedAction(lookout,'security','observe',{camera:'cam-acceso',kind:'Ocupación',value:4})).status,403);
+  const service=await scopedActor('Mantenimiento de Tenis','tennis-team','maintenance');
+  assert.equal((await scopedAction(service,'maintenance','task',{name:'Revisión fuera de ámbito',site:'piscina'})).status,403);
+  assert.equal((await scopedAction(service,'maintenance','task',{name:'Revisión de red',site:'tenis'})).status,200);
+  const cleaner=await scopedActor('Limpieza de Eventos','events-team','cleaning');
+  assert.equal((await scopedAction(cleaner,'cleaning','task',{name:'Limpieza de salón',site:'salon'})).status,200);
+  const personnel=await scopedActor('Asistencia de Tenis','tennis-team','hr');
+  assert.equal((await scopedAction(personnel,'hr','staff',{id:'e2'})).status,403);
+  assert.equal((await scopedAction(personnel,'hr','staff',{id:'coach-tenis'})).status,200);
+  const accounts=await scopedActor('Contabilidad de Hoyo 19','restaurant-hoyo','finance');
+  const financeView=(await (await scopedRequest(accounts)).json()).world;
+  assert.ok(financeView.entities[receipt.id]);
+  assert.equal(financeView.entities['cam-hoyo'],undefined);
+  assert.equal(financeView.entities[expense.id],undefined);
+  assert.equal((await scopedAction(accounts,'finance','journal',{name:'Fuera de ámbito',amount:10,event:eventId})).status,403);
+  assert.equal((await scopedAction(accounts,'finance','close',{})).status,200);
+  const consolidated=(await (await request('/api/demo',{headers})).json()).world;
+  assert.equal(consolidated.entities[expense.id].closed,undefined);
+  assert.ok(Object.values(consolidated.entities).filter(entity=>entity.type==='entry'&&entity.source===orderId).every(entry=>entry.closed));
   let pending = -1;
   if(testRetry){
     assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');

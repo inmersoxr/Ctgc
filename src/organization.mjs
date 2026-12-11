@@ -31,3 +31,20 @@ export function addOrganizationSeed(entities){
     if(entities[id])entities[id].unit??=unit;
   }
 }
+
+export function containsOrganization(entities,current,unit) {
+  const visited=new Set();
+  while(current&&!visited.has(current)&&entities[current]?.type==='organization'){
+    if(current===unit)return true;
+    visited.add(current);
+    current=entities[current].parent;
+  }
+  return false;
+}
+
+export function entityWithinOrganization(entities,entity,unit) {
+  if(entity?.type==='receipt')entity=entities[entity.order];
+  if(!entity)return false;
+  const parent=entity.type==='organization'?entity.id:entity.unit??entities[entity.site]?.unit;
+  return containsOrganization(entities,parent,unit);
+}

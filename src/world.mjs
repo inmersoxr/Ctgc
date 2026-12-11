@@ -1,4 +1,4 @@
-import {addOrganizationSeed} from './organization.mjs';
+import {addOrganizationSeed,entityWithinOrganization} from './organization.mjs';
 import sites from './sites.json' with { type: 'json' };
 
 export const roles = {
@@ -372,7 +372,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     get(subject.stock,'stock').qty+=n;add('movement','Recepción de compra',{stock:subject.stock,qty:n,source:subject.id});
   }
   if(action==='task'){
-    const site=get(data.site,'site');subject=add('task',text(data.name),{site:site.id,assignee:data.assignee||'e1',state:'Pendiente',department:role==='cleaning'?'Limpieza':'Mantenimiento',blocking:!!data.blocking,asset:data.asset?get(data.asset,'asset').id:undefined,procedure:data.procedure||undefined});
+    const site=get(data.site,'site');subject=add('task',text(data.name),{site:site.id,assignee:data.assignee||(context.unitId?undefined:'e1'),state:'Pendiente',department:role==='cleaning'?'Limpieza':'Mantenimiento',blocking:!!data.blocking,asset:data.asset?get(data.asset,'asset').id:undefined,procedure:data.procedure||undefined});
     check(!subject.asset||w.entities[subject.asset].site===site.id,'El activo no pertenece a la instalación seleccionada.');
     if(subject.blocking)flagBookings(site.id,subject);
   }
@@ -486,7 +486,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(['Por cobrar','Por pagar'].includes(subject.account)&&!subject.settled,'La cuenta ya está liquidada o no corresponde.');
     if(subject.member&&subject.account==='Por cobrar')get(subject.member,'member').balance-=subject.amount;
     const entry=add('entry',subject.account==='Por cobrar'?'Cobro simulado':'Pago simulado',{
-      amount:subject.amount,account:'Tesorería',method:'Transferencia simulada',source:subject.id,site:subject.site,member:subject.member
+      amount:subject.amount,account:'Tesorería',method:'Transferencia simulada',source:subject.id,site:subject.site,member:subject.member,unit:subject.unit
     });
     subject.settled=entry.id;
   }
@@ -499,7 +499,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   if(action==='staff') {subject=get(data.id,'staff');subject.state=subject.state==='Presente'?'Salida':'Presente';}
   if(action==='payroll'){
     const person=get(data.id,'staff');
-    subject=add('entry','Nómina · '+person.name,{amount:-qty(data.amount,100000)*100,account:'Por pagar',method:'Simulado',staff:person.id});
+    subject=add('entry','Nómina · '+person.name,{amount:-qty(data.amount,100000)*100,account:'Por pagar',method:'Simulado',staff:person.id,unit:person.unit});
   }
   if(action==='member') subject=add('member',text(data.name),{family:text(data.family),state:'Activa',balance:0});
   if(action==='journal'){
@@ -507,7 +507,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     const event=data.event?get(data.event,'event'):null;
     check(!event||event.state!=='Cerrado','El evento ya está cerrado.');
     subject=add('entry',text(data.name),{amount:-qty(data.amount,1000000)*100,account:'Egresos',
-      method:'Simulado',budget:budget?.id,event:event?.id,site:event?.site});
+      method:'Simulado',budget:budget?.id,event:event?.id,site:event?.site,unit:event?undefined:budget?.unit??context.unitId});
   }
   if(action==='newUnit'){
     const parent=get(data.parent,'organization');
@@ -540,9 +540,10 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   }
   if(action==='menu') {subject=get(data.id,'dish');subject.price=qty(data.price,100000);}
   if(action==='close'){
-    const entries=list(w,'entry').filter(e=>!e.closed&&(role==='finance'||(e.source&&e.site===data.site)));
+    const entries=list(w,'entry').filter(e=>!e.closed&&(role==='finance'||(e.source&&e.site===data.site))&&
+      (!context.unitId||entityWithinOrganization(w.entities,e,context.unitId)));
     check(entries.length>0,'No hay movimientos pendientes.');
-    subject=add('close','Cierre de '+roles[role],{amount:entries.reduce((n,e)=>n+e.amount,0)});
+    subject=add('close','Cierre de '+roles[role],{amount:entries.reduce((n,e)=>n+e.amount,0),unit:context.unitId});
     for(const entry of entries)entry.closed=subject.id;
   }
   check(subject,'Operación inválida.');
