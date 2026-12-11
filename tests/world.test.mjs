@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {apply,blocked,dishAvailable,list,seed,stockAvailable} from '../src/world.mjs';
+import {apply,blocked,dishAvailable,eventOutcome,list,seed,stockAvailable} from '../src/world.mjs';
 
 const now='2026-12-10T14:00:00Z';
 
@@ -84,6 +84,8 @@ test('social reservations block event bookings, and linked catering, staffing an
   w=apply(w,'kitchen','ready',{id:orderid,line:'0'},'ready',now);
   w=apply(w,'waiter','deliver',{id:orderid},'deliver',now);
   assert.equal(w.entities.fruit.qty,0);
+  w=apply(w,'finance','journal',{name:'Montaje de prueba',amount:25,event:id},'venue-expense',now);
+  assert.deepEqual(eventOutcome(w,id),{reserved:25000,committed:0,received:0,inventory:960,direct:2500,cost:3460});
   assert.throws(()=>apply(w,'events','eventClose',{id},'closeearly',now),/tareas/);
   const tasks=list(w,'task').filter(t=>t.event===id);
   w=apply(w,'hr','assign',{id:tasks.find(t=>t.department==='Recursos humanos').id,staff:'e2'},'assignment',now);

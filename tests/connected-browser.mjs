@@ -109,8 +109,8 @@ try {
   assert.equal((await guestAction('member','requestBill',{id:orderId,method:'Efectivo'})).status,403);
   assert.equal((await guestAction('member','service',{table:'mesa2',name:'Solicitar mesero'})).status,403);
   assert.equal((await request('/api/demo/core',{headers:guestHeaders})).status,403);
-  const action = (role,verb,data)=>request('/api/demo/actions',{method:'POST',headers,
-    body:JSON.stringify({id:randomUUID(),role,action:verb,data})});
+  const action = (role,verb,data,context)=>request('/api/demo/actions',{method:'POST',headers,
+    body:JSON.stringify({id:randomUUID(),role,action:verb,data,context})});
   assert.equal((await action('waiter','deliver',{id:orderId})).status,200);
   const split = {id:orderId,parts:2,firstAmount:1000,method:'Efectivo',secondMethod:'Tarjeta simulada'};
   const paid = await Promise.all([action('pos','pay',split),action('pos','pay',split)]);
@@ -200,6 +200,48 @@ try {
   const recovery=(await (await request('/api/demo',{headers})).json()).world;
   assert.equal(recovery.entities[reservation].state,'Confirmada');
   assert.equal(recovery.entities[observationId].state,'Resuelta');
+  async function perform(role,verb,data,context) {
+    const response=await action(role,verb,data,context);
+    const result=await response.json();
+    assert.equal(response.status,200,verb+' · '+(result.error??''));
+    return result.world;
+  }
+  const member={memberId:'m1'};
+  const wedding=await perform('member','weddingRequest',{
+    site:'salon',name:'Matrimonio de prueba',start:'2027-07-15T19:30:00-05:00',duration:240,guests:120
+  },member);
+  const requestId=wedding.events[0].subject;
+  await perform('events','quoteWedding',{id:requestId,budget:1500,contract:'CTGC-DEMO',catering:'Cena',dish:'fruits2',servings:8});
+  const contracted=await perform('member','acceptWedding',{id:requestId},member);
+  const eventId=contracted.events[0].subject;
+  const eventRecords=Object.values(contracted.entities).filter(entity=>entity.event===eventId);
+  const purchase=eventRecords.find(entity=>entity.type==='purchase');
+  const concurrentReceipts=await Promise.all([action('purchase','receive',{id:purchase.id,qty:purchase.qty}),
+    action('purchase','receive',{id:purchase.id,qty:purchase.qty})]);
+  assert.deepEqual(concurrentReceipts.map(response=>response.status).sort(),[200,409]);
+  const catering=await perform('food','catering',{id:eventId});
+  const cateringOrder=catering.events[0].subject;
+  await perform('kitchen','prepare',{id:cateringOrder,line:'0'});
+  await perform('kitchen','ready',{id:cateringOrder,line:'0'});
+  await perform('waiter','deliver',{id:cateringOrder});
+  const entries=eventRecords.filter(entity=>entity.type==='entry');
+  for(const entry of entries)await perform('finance','settle',{id:entry.id});
+  const expenses=await perform('finance','journal',{name:'Montaje simulado',amount:25,event:eventId});
+  const expense=expenses.entities[expenses.events[0].subject];
+  assert.equal(expense.site,'salon');
+  assert.equal(expense.amount,-2500);
+  const roles={'Eventos':'events','Gastronomía':'food','Recursos humanos':'hr','Compras':'purchase',
+    'Limpieza':'cleaning','Contabilidad':'finance'};
+  for(const task of eventRecords.filter(entity=>entity.type==='task')){
+    const role=roles[task.department];
+    if(role==='hr')await perform('hr','assign',{id:task.id,staff:'e2'});
+    for(let step=0;step<3;step++)await perform(role,'advance',{id:task.id});
+  }
+  const eventClosed=await perform('events','eventClose',{id:eventId});
+  assert.equal(eventClosed.entities[eventId].state,'Cerrado');
+  const eventReservation=eventRecords.find(entity=>entity.type==='reservation');
+  assert.equal(eventClosed.entities[eventReservation.id].state,'Completada');
+  assert.ok(Object.values(eventClosed.entities).some(entity=>entity.type==='movement'&&entity.event===eventId&&entity.cost===960));
   let pending = -1;
   if(testRetry){
     assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');
@@ -220,7 +262,7 @@ try {
   assert.ok(delivered.some(batch=>batch.provenance.action==='schedule'&&batch.provenance.participant===trainer.participant.id));
   assert.ok(delivered.some(batch=>batch.evidence_kind==='observation'&&batch.provenance.source==='cam-tenis'&&
     batch.provenance.confidence===0.91&&batch.provenance.simulated&&batch.entities.some(entity=>entity.key===observationId)));
-  console.log('Delegación, revocación, observación espacial e inspección verificadas.');
+  console.log('Delegación, revocación, observación espacial, inspección y cierre del matrimonio verificados.');
 
 } finally {
   await browser?.close();

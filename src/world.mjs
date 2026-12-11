@@ -8,6 +8,7 @@ export const roles = {
   sports:'Deportes', events:'Eventos', cleaning:'Limpieza', maintenance:'Mantenimiento', security:'Seguridad'
 };
 
+const referenceUnitCosts={beef:550,potato:60,fruit:120};
 export const money = cents => new Intl.NumberFormat('es-EC', {style:'currency',currency:'USD'}).format(cents/100);
 const item = (id,type,name,props={}) => ({id,type,name,...props});
 export const scenarioParticipants = [
@@ -65,6 +66,16 @@ export function seed() {
   ],operations:{}};
 }
 export const list = (w,type) => Object.values(w.entities).filter(e=>e.type===type);
+export function eventOutcome(world,eventId) {
+  const event=world.entities[eventId];
+  const entries=list(world,'entry').filter(entry=>entry.event===eventId);
+  const contracts=entries.filter(entry=>entry.method==='Contrato simulado'&&entry.account==='Por cobrar');
+  const received=contracts.filter(entry=>entry.settled&&world.entities[entry.settled]).reduce((sum,entry)=>sum+entry.amount,0);
+  const committed=contracts.reduce((sum,entry)=>sum+entry.amount,0);
+  const inventory=list(world,'movement').filter(entry=>entry.event===eventId).reduce((sum,entry)=>sum+(entry.cost??0),0);
+  const direct=entries.filter(entry=>entry.account==='Egresos').reduce((sum,entry)=>sum-entry.amount,0);
+  return {reserved:event.amount,committed,received,inventory,direct,cost:inventory+direct};
+}
 export const isSocial = site => site?.category==='Eventos'||['club','juegos'].includes(site?.id);
 export const isSport = site => ['Deportes','Golf','Hípica','Bienestar'].includes(site?.category);
 export const memberCard = id => 'CTGC-'+String(id).toUpperCase();
@@ -308,7 +319,9 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       if(action==='prepare') for(const [id,n] of Object.entries(l.recipe)){
         const stock=get(id,'stock');check(stock.qty>=n*l.qty,'Existencias insuficientes.');
         stock.qty-=n*l.qty;
-        add('movement',stock.name,{stock:id,qty:-n*l.qty,source:subject.id},id);
+        const quantity=n*l.qty,unitCost=stock.unitCost??referenceUnitCosts[id]??0;
+        add('movement',stock.name,{stock:id,qty:-quantity,source:subject.id,site:subject.site,
+          event:subject.event,unitCost,cost:quantity*unitCost},id);
       }
       l.state=action==='prepare'?'Preparando':'Listo';
       if(subject.lines.every(l=>l.state==='Listo'))subject.state='Listo';
@@ -491,7 +504,10 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
   if(action==='member') subject=add('member',text(data.name),{family:text(data.family),state:'Activa',balance:0});
   if(action==='journal'){
     const budget=data.budget?get(data.budget,'budget'):null;
-    subject=add('entry',text(data.name),{amount:-qty(data.amount,1000000)*100,account:'Egresos',method:'Simulado',budget:budget?.id});
+    const event=data.event?get(data.event,'event'):null;
+    check(!event||event.state!=='Cerrado','El evento ya está cerrado.');
+    subject=add('entry',text(data.name),{amount:-qty(data.amount,1000000)*100,account:'Egresos',
+      method:'Simulado',budget:budget?.id,event:event?.id,site:event?.site});
   }
   if(action==='newUnit'){
     const parent=get(data.parent,'organization');

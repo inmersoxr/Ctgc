@@ -1,7 +1,7 @@
 import React,{createContext,useContext,useEffect,useState,lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
-import {blocked,dishAvailable,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
+import {blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
 import {clearDemoKey,connected,guestTableId,hasDemoKey,inviteParticipant,listParticipants,openDemo,readDemo,revokeParticipant,writeDemo} from './shared-demo.mjs';
 import AppMenu from './AppMenu.jsx';
@@ -412,11 +412,25 @@ function ParticipantAccess({unit,participant}) {
   </section>;
 }
 
+function EventResults({world}) {
+  return <Card title="Ejecución económica de eventos" icon={Wallet}>
+    <Rows data={list(world,'event')} render={event=>{
+      const result=eventOutcome(world,event.id);
+      return <div className="row-main">
+        <b>{event.name}</b>
+        <small>Presupuesto {money(result.reserved)} · Contratado {money(result.committed)} · Cobrado {money(result.received)}</small>
+        <small>Insumos consumidos {money(result.inventory)} · Egresos vinculados {money(result.direct)} · Costo registrado {money(result.cost)}</small>
+      </div>;
+    }}/>
+  </Card>;
+}
+
 function Management({w,role,run,participant}) {
   if(role==='maintenance'||role==='cleaning')return <TaskBoard {...{w,role,run}}/>;
   const config={
     membership:['Alta familiar','member',[['name','Nombre del socio'],['family','Familia']]],
-    finance:['Registrar egreso','journal',[['name','Concepto'],['amount','USD','number'],['budget','Presupuesto asociado',[['','Sin asociar'],...opts(list(w,'budget'))],undefined,false]]],
+    finance:['Registrar egreso','journal',[['name','Concepto'],['amount','USD','number'],['budget','Presupuesto asociado',[['','Sin asociar'],...opts(list(w,'budget'))],undefined,false],
+      ['event','Evento',[['','Sin asociar'],...opts(list(w,'event').filter(event=>event.state!=='Cerrado'))],undefined,false]]],
     manager:['Nuevo presupuesto','budget',[['name','Concepto'],['amount','USD','number']]],
     purchase:['Solicitud de compra','purchase',[['stock','Insumo',opts(list(w,'stock'))],['qty','Cantidad','number']]],
     events:['Programar evento','event',[['name','Nombre del evento'],['site','Salón',opts(list(w,'site').filter(e=>e.category==='Eventos'))],['start','Inicio · Ecuador','datetime-local'],['duration','Duración en minutos','number'],['guests','Asistentes','number'],['budget','Presupuesto USD','number'],['contract','Referencia de contrato'],['catering','Servicio de catering'],['dish','Plato para catering',[['','Sin comanda'],...opts(list(w,'dish'))],undefined,false],['servings','Porciones de catering','number',1,false]]]
@@ -428,7 +442,7 @@ function Management({w,role,run,participant}) {
     {role==='hr'&&<><Records w={w} type="staff" title="Equipo · turnos y asistencia" actions={e=><button className="outline" onClick={()=>run('staff',{id:e.id})}>{e.state==='Presente'?'Registrar salida':'Marcar asistencia'}</button>}/><Card title="Nómina simulada" icon={Wallet}><Form label="Registrar nómina" onSubmit={d=>run('payroll',d)}><Field name="id" label="Empleado" options={opts(list(w,'staff'))}/><Field name="amount" label="Importe USD" type="number" min={1}/></Form></Card><DepartmentTasks w={w} run={run} department="Recursos humanos"/></>}
     {role==='finance'&&<><Records w={w} type="entry" title="Libro de movimientos" extra={<button className="outline" onClick={()=>run('close',{})}>Conciliar y cerrar</button>}/><Records w={w} type="entry" title="Cuentas por cobrar y pagar" filter={e=>['Por cobrar','Por pagar'].includes(e.account)} actions={e=>!e.settled&&<button className="outline" onClick={()=>run('settle',{id:e.id})}>{e.account==='Por cobrar'?'Registrar cobro':'Registrar pago'}</button>}/><Records w={w} type="close" title="Cierres"/><Records w={w} type="receipt" title="Recibos"/><DepartmentTasks w={w} run={run} department="Contabilidad"/></>}
     {role==='manager'&&<><OrganizationChart {...{w,run,participant}}/><Records w={w} type="budget" title="Presupuestos" actions={e=><small>Ejecutado: {money(-list(w,'entry').filter(m=>m.budget===e.id).reduce((sum,m)=>sum+m.amount,0))}</small>}/><Card title="Documentos y contratos" icon={ClipboardList}><Form label="Registrar documento" onSubmit={d=>run('document',d)}><Field name="name" label="Documento"/></Form><Rows data={list(w,'document')} render={e=><b>{e.name}</b>}/></Card><Records w={w} type="entry" title="Ingresos y egresos"/><Card title="Auditoría operativa" icon={Activity}><Rows data={w.events.slice(0,20)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {roles[e.role]}</small></div>}/></Card></>}
-    {role==='events'&&<><Card title="Salón principal" icon={Flag}><img className="venue-photo" src={import.meta.env.BASE_URL+'media/salon.webp'} alt="Salón de eventos, imagen referencial"/><p className="empty">Imagen referencial · consulta la capacidad y la agenda al programar.</p></Card><Records w={w} type="event" title="Salones y eventos" actions={e=>e.state!=='Cerrado'&&<button className="outline" onClick={()=>run('eventClose',{id:e.id})}>Cerrar evento</button>}/><DepartmentTasks w={w} run={run} department="Eventos"/></>}
+    {role==='events'&&<><EventResults world={w}/><Card title="Salón principal" icon={Flag}><img className="venue-photo" src={import.meta.env.BASE_URL+'media/salon.webp'} alt="Salón de eventos, imagen referencial"/><p className="empty">Imagen referencial · consulta la capacidad y la agenda al programar.</p></Card><Records w={w} type="event" title="Salones y eventos" actions={e=>e.state!=='Cerrado'&&<button className="outline" onClick={()=>run('eventClose',{id:e.id})}>Cerrar evento</button>}/><DepartmentTasks w={w} run={run} department="Eventos"/></>}
     {role==='purchase'&&<><Records w={w} type="purchase" title="Órdenes y recepción" actions={e=>e.received<e.qty&&<Form label="Recibir" onSubmit={d=>run('receive',{id:e.id,qty:d.qty})}><Field name="qty" label="Unidades" type="number" min={1} defaultValue={e.qty-e.received}/></Form>}/><Records w={w} type="stock" title="Existencias"/><Records w={w} type="supplier" title="Proveedores"/><Records w={w} type="movement" title="Movimientos"/><DepartmentTasks w={w} run={run} department="Compras"/></>}
   </div>;
 }
