@@ -61,6 +61,12 @@ const worker = new Miniflare(convertV4MiniflareOptions({
       }
       return Response.json({nodes:[...nodes.values()],edges:[...edges.values()]});
     }
+    const entityPath=url.pathname.match(/^\/v1\/entities\/([^/]+)$/);
+    if(entityPath){
+      const id=decodeURIComponent(entityPath[1]);
+      const entity=delivered.findLast(batch=>batch.entities.some(item=>item.key===id))?.entities.find(item=>item.key===id);
+      if(entity)return Response.json({id,type:entity.type,attributes:entity.attributes,state:entity.state});
+    }
     return new Response(null,{status:404});
   }
 }));
@@ -606,7 +612,13 @@ try {
   assert.equal(graph.status,200);
   const proof=await graph.json();
   assert.ok(Number.isFinite(Date.parse(proof.confirmedAt)));
-  assert.ok(proof.relationships.some(edge=>edge.type==='for_table'&&edge.name===root.world.entities.mesa.name));
+  assert.ok(proof.relationships.some(edge=>edge.type==='for_table'&&edge.name===root.world.entities.mesa.name&&edge.location==='Vigente'));
+  const reservationGraph=await request('/api/demo/core/graph/'+familyReservationId,{headers});
+  assert.equal(reservationGraph.status,200);
+  const reservationProof=await reservationGraph.json();
+  assert.equal(reservationProof.locationPending,false);
+  assert.deepEqual(reservationProof.relationships.filter(edge=>edge.type==='located_in').map(edge=>[edge.name,edge.location]).sort(),
+    [['Tenis cubierto','Vigente'],['Tenis exterior','Anterior']]);
   const repairGraph=await request('/api/demo/core/graph/'+repairId,{headers});
   assert.equal(repairGraph.status,200);
   assert.ok((await repairGraph.json()).relationships.some(edge=>edge.type==='for_task'&&edge.name===task.name));

@@ -71,7 +71,10 @@ export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClo
         <button className="outline" disabled={status?.pending} onClick={readCore}>Comprobar en Entity Core</button>
         {status?.error&&<p role="status">{status.error}</p>}
         {status?.proof&&<div aria-live="polite"><small>Confirmada por Core · {date.format(new Date(status.proof.confirmedAt))}</small>
-          <ul>{status.proof.relationships.map((edge,index)=><li key={index}>{edge.type} · {edge.name}</li>)}</ul>
+          {status.proof.locationPending&&<p>Hay un cambio de ubicación pendiente de sincronizar.</p>}
+          <ul>{status.proof.relationships.map((edge,index)=><li key={index}>
+            {edge.type} · {edge.name}{edge.location&&<> · <strong>{edge.location}</strong></>}
+          </li>)}</ul>
         </div>}
       </div>}
       <h3><Clock3 size={16}/> Historial</h3>

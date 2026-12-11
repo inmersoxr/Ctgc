@@ -41,6 +41,10 @@ export function coreClient(env,fetcher=fetch) {
     async graph(id){
       await verifySpace();
       return request('/v1/entities/'+encodeURIComponent(id)+'/graph?depth=1');
+    },
+    async readEntity(id){
+      await verifySpace();
+      return request('/v1/entities/'+encodeURIComponent(id));
     }
   };
 }

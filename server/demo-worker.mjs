@@ -12,6 +12,11 @@ const json = (value,status=200) => Response.json(value,{status});
 const fail = (message,status) => json({error:message},status);
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const encoder = new TextEncoder();
+const locationRelation={
+  reservation:{type:'located_in',field:'site'},
+  dining:{type:'for_table',field:'table'},
+  order:{type:'for_table',field:'table'}
+};
 
 async function authorized(request,env) {
   if (typeof env.CTGC_DEMO_KEY !== 'string' || env.CTGC_DEMO_KEY.length < 24) return false;
@@ -127,17 +132,34 @@ export class ClubDemo extends DurableObject {
     const entity=Object.hasOwn(world.entities,key)?world.entities[key]:null;
     if(!entity)return fail('La entidad no está disponible en este escenario.',404);
     const namespace=projectionNamespace('ctgc:'+entity.type,world.generation);
-    const reference=this.sql.exec('SELECT core_id,confirmed_at FROM core_references WHERE namespace=? AND external_id=?',
-      namespace,key).toArray()[0];
+    const knownReference=(namespace,id)=>this.sql.exec('SELECT core_id,confirmed_at FROM core_references WHERE namespace=? AND external_id=?',
+      namespace,id).toArray()[0];
+    const reference=knownReference(namespace,key);
     if(!reference)return fail('El Worker aún no tiene un acuse de Core para esta entidad.',404);
     try{
-      const graph=await coreClient(this.env).graph(reference.core_id);
+      const client=coreClient(this.env);
+      const location=locationRelation[entity.type];
+      const [graph,record]=await Promise.all([
+        client.graph(reference.core_id),location?client.readEntity(reference.core_id):null
+      ]);
       if(!graph.nodes?.some(node=>node.id===reference.core_id))return fail('Core no devolvió la entidad solicitada.',503);
+      const locationKey=record?.state?.[location?.field];
+      const target=typeof locationKey==='string'?knownReference(
+        projectionNamespace('ctgc:'+location.field,world.generation),locationKey
+      ):null;
+      const activeTarget=target&&graph.edges.some(edge=>edge.source_id===reference.core_id&&
+        edge.type===location.type&&edge.target_id===target.core_id)?target.core_id:null;
       const nodes=new Map(graph.nodes.map(node=>[node.id,node.attributes?.name??node.type]));
       const relationships=graph.edges.filter(edge=>edge.source_id===reference.core_id||edge.target_id===reference.core_id)
-        .map(edge=>({type:edge.type,name:nodes.get(edge.source_id===reference.core_id?edge.target_id:edge.source_id)}))
+        .map(edge=>{
+          const outgoing=edge.source_id===reference.core_id;
+          const relation={type:edge.type,name:nodes.get(outgoing?edge.target_id:edge.source_id)};
+          if(activeTarget&&outgoing&&edge.type===location.type)relation.location=edge.target_id===activeTarget?'Vigente':'Anterior';
+          return relation;
+        })
         .filter(edge=>typeof edge.name==='string');
-      return json({confirmedAt:reference.confirmed_at,relationships});
+      const locationPending=Boolean(location&&entity[location.field]!==locationKey);
+      return json({confirmedAt:reference.confirmed_at,relationships,locationPending});
     }catch{
       return fail('Core no está disponible para comprobar las relaciones ahora.',503);
     }
