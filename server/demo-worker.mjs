@@ -5,7 +5,7 @@ import {addRestaurantCatalog} from '../src/restaurant-catalog.mjs';
 import {coreClient} from './entity-core.mjs';
 import {operationBatch} from './demo-projection.mjs';
 import {projectionNamespace,queueProjection} from './queue-projection.mjs';
-import {findParticipant,grantRequest,installParticipantAccess,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
+import {findParticipant,grantRequest,installParticipantAccess,operationalAudit,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
 import {findTableAccess,installTableAccess,issueTableAccess,tableCanAct,tableRoute,tableWorld} from './table-access.mjs';
 
 const json = (value,status=200) => Response.json(value,{status});
@@ -89,8 +89,13 @@ export class ClubDemo extends DurableObject {
   state(session,actor) {
     const {operations,...world} = this.snapshot();
     if (session) return json({world:{...tableWorld(world,session),generation:world.generation},sessionId:session.id});
-    if (actor) return json({world:{...participantWorld(world,actor),generation:world.generation},participant:participantIdentity(this.sql,world,actor)});
+    if (actor) {
+      const scoped=participantWorld(world,actor);
+      if(actor.role==='manager')scoped.events=operationalAudit(this.sql,scoped.events,world.entities);
+      return json({world:{...scoped,generation:world.generation},participant:participantIdentity(this.sql,world,actor)});
+    }
     const {count} = this.sql.exec('SELECT count(*) AS count FROM outbox').one();
+    world.events=operationalAudit(this.sql,world.events,world.entities,true);
     return json({world,corePending:count});
   }
 

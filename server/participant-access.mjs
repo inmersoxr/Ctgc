@@ -62,6 +62,23 @@ export function participantIdentity(sql,world,actor) {
   return {id:actor.person,name:actor.name,role:actor.role,unit:actor.unit,grant:actor.id,member:actor.role==='member'?actor.member:undefined,contexts};
 }
 
+export function operationalAudit(sql,events,entities,presenter=false) {
+  const actorIds=[...new Set(events.filter(event=>event.actor&&event.role!=='member').map(event=>event.actor))];
+  const people=actorIds.length?sql.exec(
+    'SELECT id,name FROM participant_people WHERE id IN (SELECT value FROM json_each(?))',JSON.stringify(actorIds)
+  ).toArray():[];
+  const byId=new Map(people.map(person=>[person.id,person.name]));
+  return events.map(event=>{
+    let actorName=byId.get(event.actor)??'Presentación';
+    if(event.role==='member'){
+      const memberOrTable=entities[event.actor];
+      actorName=memberOrTable?.type==='table'?'Sesión de mesa':'Socio';
+      if(presenter&&memberOrTable)actorName=memberOrTable.name;
+    }
+    return {...event,actorName};
+  });
+}
+
 function canGrant(world,presenter,actor,unit,role) {
   if (role==='member') return presenter&&unit==='ctgc';
   if (!participantRoles.includes(role) || world.entities[unit]?.type!=='organization') return false;
@@ -315,7 +332,9 @@ export function participantCanAct(world,actor,role,action,data) {
   if (role==='purchase'&&action==='purchase') return matches(data.stock,'stock') &&
     (!data.supplier||data.supplier==='supplier1'||matches(data.supplier,'supplier'));
   if (role==='purchase'&&action==='transferStock') return matches(data.stock,'stock')&&matches(data.site,'site');
+  if (role==='hr' && action==='hireStaff') return matches(data.unit,'organization');
   if (role==='hr' && action==='scheduleShift') return matches(data.staff,'staff')&&matches(data.site,'site');
+  if (role==='hr' && action==='shiftAttendance') return matches(data.id,'shift')&&matches(world.entities[data.id].staff,'staff');
   if (role==='hr' && action==='assign') return matches(data.id,'task')&&matches(data.staff,'staff');
   if (role==='finance' && action==='close') return true;
   if (role==='finance' && action==='journal') return (!data.budget||matches(data.budget,'budget'))&&

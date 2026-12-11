@@ -44,9 +44,12 @@ export default function EntityDetails({w,role,memberId,stack,onOpen,onBack,onClo
   const history=w.events.filter(e=>e.subject===id&&(role!=='member'||(e.role==='member'&&(e.actor??'m1')===memberId)));
   const details=visible&&[
     ['Estado',entity.state],['Área',entity.category],['Capacidad referencial',entity.capacity],
+    ['Cargo',entity.position],
     ['Cantidad',entity.qty],['Importe',entity.amount!=null?money(entity.amount):null],
     ['Inicio',Number.isFinite(entity.start)?date.format(entity.start):null],
     ['Fin',Number.isFinite(entity.end)?date.format(entity.end):null],
+    ['Entrada registrada',entity.checkInAt?date.format(new Date(entity.checkInAt)):null],
+    ['Salida registrada',entity.checkOutAt?date.format(new Date(entity.checkOutAt)):null],
     ['Cobertura',entity.coverage],['Orientación',entity.direction],['Lectura',entity.value],
     ['Confianza simulada',entity.confidence!=null?new Intl.NumberFormat('es-EC',{style:'percent'}).format(entity.confidence):null],
     ['Fecha de registro',entity.at?date.format(new Date(entity.at)):null]

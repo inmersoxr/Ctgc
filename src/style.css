@@ -82,3 +82,11 @@
 .dish-camera { position:relative; aspect-ratio:4/3; overflow:hidden; background:#141a16; }
 .dish-camera video { width:100%; height:100%; object-fit:cover; }
 .dish-camera img { position:absolute; width:55%; transform:translate(-50%,-50%); clip-path:ellipse(48% 43%); pointer-events:none; }
+
+.audit-filters {
+  flex-wrap: wrap;
+  align-items: end;
+}
+.audit-filters .field {
+  flex: 1 1 10rem;
+}

@@ -25,7 +25,7 @@ const profileNavigation={
   manager:[['Organización',Building2,'Organización del club'],['Planificación',CalendarDays,'Planificación institucional'],['Presupuestos',Wallet,'Presupuestos'],['Documentos',ClipboardList,'Documentos y contratos'],['Auditoría',Activity,'Auditoría operativa']],
   membership:[['Socios',Users,'Socios y familias'],['Cuotas',Wallet,'Cuotas de membresía'],['Invitados',ClipboardList,'Invitaciones']],
   finance:[['Libro',Wallet,'Libro de movimientos'],['Cuentas',ClipboardList,'Cuentas por cobrar y pagar'],['Cierres',ListChecks,'Cierres']],
-  hr:[['Equipo',Users,'Equipo · turnos y asistencia'],['Nómina',Wallet,'Nómina simulada'],['Tareas',ListChecks,'Coordinación del departamento']],
+  hr:[['Equipo',Users,'Alta de personal'],['Turnos',CalendarDays,'Programación de turnos'],['Nómina',Wallet,'Nómina simulada'],['Tareas',ListChecks,'Coordinación del departamento']],
   food:[['Carta',Utensils,'Carta y recetas'],['Inventario',Box,'Inventario de cocina'],['Catering',Flag,'Catering por preparar']],
   waiter:[['Mesas',Utensils,'Comanda y mesas'],['Pedidos',ClipboardList,'Seguimiento de pedidos'],['Solicitudes',ListChecks,'Solicitudes de atención']],
   kitchen:[['Comandas',ClipboardList,'Pedidos de preparación']],
@@ -417,7 +417,7 @@ function DishPreview({dish,close}) {
 function Records({w,type,title,actions,filter=()=>true,extra}) {
   const openEntity=useContext(EntityContext);
   const arr=list(w,type).filter(filter);
-  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.type==='stock'&&!e.site&&'Bodega central',e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.payments?.length>1&&e.payments.map(payment=>payment.method+' '+money(payment.amount)).join(' + '),e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.result,e.note,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),Number.isFinite(e.start)&&dates.format(e.start),e.guests&&e.guests+' personas'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
+  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.type==='stock'&&!e.site&&'Bodega central',e.position,e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.payments?.length>1&&e.payments.map(payment=>payment.method+' '+money(payment.amount)).join(' + '),e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.result,e.note,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),Number.isFinite(e.start)&&dates.format(e.start),e.guests&&e.guests+' personas'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
 }
 function DepartmentTasks({w,run,department}) {
   return <Records w={w} type="task" title="Coordinación del departamento" filter={e=>e.department===department} actions={e=>nextTask[e.state]&&<>
@@ -630,6 +630,7 @@ function InstitutionalPlanner({w}) {
   </Card>;
 }
 function StaffSchedule({w,run}) {
+  const openEntity=useContext(EntityContext);
   return <Card title="Programación de turnos" icon={CalendarDays}>
     <Form label="Programar turno" onSubmit={data=>run('scheduleShift',{...data,start:ecuadorTime(data.start)})}>
       <Field name="name" label="Nombre del turno" defaultValue="Turno programado"/>
@@ -638,8 +639,34 @@ function StaffSchedule({w,run}) {
       <Field name="start" label="Inicio del turno" type="datetime-local" defaultValue={future()}/>
       <Field name="duration" label="Duración del turno (minutos)" type="number" min={1} max={720} defaultValue={480}/>
     </Form>
-    <Records w={w} type="shift" title="Turnos programados"/>
+    <Rows data={list(w,'shift')} empty="Aún no hay turnos programados." render={shift=><>
+      <button type="button" className="plain row-main" onClick={()=>openEntity(shift.id)}>
+        <b>{shift.name} · {w.entities[shift.staff]?.name}</b><small>{dates.format(shift.start)} · {w.entities[shift.site]?.name}</small>
+        {shift.checkInAt&&<small>Entrada · {dates.format(new Date(shift.checkInAt))}</small>}
+        {shift.checkOutAt&&<small>Salida · {dates.format(new Date(shift.checkOutAt))}</small>}
+      </button>
+      <Tag>{shift.state}</Tag>
+      {shift.state==='Programado'&&<button className="outline" onClick={()=>run('shiftAttendance',{id:shift.id,direction:'entrada'})}>Registrar entrada</button>}
+      {shift.state==='En curso'&&<button className="outline" onClick={()=>run('shiftAttendance',{id:shift.id,direction:'salida'})}>Registrar salida</button>}
+    </>}/>
   </Card>;
+}
+
+function StaffDirectory({w,run}) {
+  const units=list(w,'organization');
+  return <>
+    <Card title="Alta de personal" icon={Users}>
+      <Form label="Registrar empleado" onSubmit={data=>run('hireStaff',data)}>
+        <Field name="name" label="Nombre del empleado"/>
+        <Field name="position" label="Cargo"/>
+        <Field name="unit" label="Unidad del empleado" options={opts(units)}/>
+      </Form>
+    </Card>
+    <Records w={w} type="staff" title="Equipo · turnos y asistencia"
+      actions={person=>!person.position&&<button className="outline" onClick={()=>run('staff',{id:person.id})}>
+        {person.state==='Presente'?'Registrar salida':'Marcar asistencia'}
+      </button>}/>
+  </>;
 }
 
 function PurchaseApprovals({w,run}) {
@@ -668,6 +695,40 @@ function FinancialResults({w}) {
   </Card>;
 }
 
+function OperationsAudit({w}) {
+  const openEntity=useContext(EntityContext);
+  const [profile,setProfile]=useState(''),[search,setSearch]=useState(''),[day,setDay]=useState(''),[limit,setLimit]=useState(30);
+  const start=Date.parse(day+'T00:00:00-05:00');
+  const query=search.trim().toLocaleLowerCase('es-EC');
+  const descriptions={...names,hireStaff:'Alta de personal',scheduleShift:'Turno programado',
+    shiftAttendance:'Asistencia de turno registrada',payroll:'Nómina registrada',eventGuest:'Invitado registrado',
+    eventTask:'Tarea de evento registrada',transferStock:'Traslado registrado',approvePurchase:'Compra aprobada'};
+  const available=new Set(w.events.map(event=>event.role));
+  const matches=w.events.filter(event=>{
+    const at=Date.parse(event.at);
+    if(profile&&event.role!==profile)return false;
+    if(day&&!(at>=start&&at<start+86400000))return false;
+    return !query||[event.name,event.actorName,descriptions[event.action]??event.action]
+      .some(value=>value?.toLocaleLowerCase('es-EC').includes(query));
+  });
+  return <Card title="Auditoría operativa" icon={Activity}>
+    <div className="toolbar audit-filters">
+      <label className="field">Buscar operación<input type="search" value={search} onChange={event=>{setSearch(event.target.value);setLimit(30);}}/></label>
+      <label className="field">Perfil<select aria-label="Perfil de la operación" value={profile} onChange={event=>{setProfile(event.target.value);setLimit(30);}}>
+        <option value="">Todos los perfiles</option>
+        {Object.entries(roles).filter(([key])=>available.has(key)).map(([key,name])=><option value={key} key={key}>{name}</option>)}
+      </select></label>
+      <label className="field">Fecha de la operación<input type="date" value={day} onChange={event=>{setDay(event.target.value);setLimit(30);}}/></label>
+    </div>
+    <Rows data={matches.slice(0,limit)} empty="No hay operaciones para estos filtros." render={event=><div className="row-main">
+      <b>{descriptions[event.action]??event.action}</b>
+      {w.entities[event.subject]?<button type="button" className="plain entity-name" onClick={()=>openEntity(event.subject)}>{event.name}</button>:<small>{event.name}</small>}
+      <small>{[event.actorName,roles[event.role],dates.format(new Date(event.at))].filter(Boolean).join(' · ')}</small>
+    </div>}/>
+    {matches.length>limit&&<button className="outline" onClick={()=>setLimit(value=>value+30)}>Ver más operaciones</button>}
+  </Card>;
+}
+
 function Management({w,role,run,participant}) {
   if(role==='maintenance'||role==='cleaning')return <TaskBoard {...{w,role,run,participant}}/>;
   const config={
@@ -684,9 +745,9 @@ function Management({w,role,run,participant}) {
   return <div className="work-grid">
     {spec&&<Card title={spec[0]} icon={ClipboardList}><Form label="Guardar" onSubmit={data=>run(spec[1],{...data,...(role==='purchase'?{requiresApproval:true}:{}),...(data.start?{start:ecuadorTime(data.start)}:{})})}>{spec[2].map(([name,label,f,initial,required])=><Field key={name} {...{name,label}} options={Array.isArray(f)?f:undefined} type={typeof f==='string'?f:undefined} min={1} required={required} defaultValue={f==='datetime-local'?future():initial}/>)}</Form></Card>}
     {role==='membership'&&<><Records w={w} type="member" title="Socios y familias"/><Records w={w} type="agreement" title="Convenios"/><Card title="Cuotas de membresía" icon={Wallet}><Form label="Registrar cuota" onSubmit={d=>run('dues',d)}><Field name="id" label="Socio" options={opts(list(w,'member'))}/><Field name="amount" label="USD" type="number" min={1}/></Form></Card><Invite w={w} run={run}/></>}
-    {role==='hr'&&<><StaffSchedule {...{w,run}}/><Records w={w} type="staff" title="Equipo · turnos y asistencia" actions={e=><button className="outline" onClick={()=>run('staff',{id:e.id})}>{e.state==='Presente'?'Registrar salida':'Marcar asistencia'}</button>}/><Card title="Nómina simulada" icon={Wallet}><Form label="Registrar nómina" onSubmit={d=>run('payroll',d)}><Field name="id" label="Empleado" options={opts(list(w,'staff'))}/><Field name="amount" label="Importe USD" type="number" min={1}/></Form></Card><DepartmentTasks w={w} run={run} department="Recursos humanos"/></>}
+    {role==='hr'&&<><StaffSchedule {...{w,run}}/><StaffDirectory {...{w,run}}/><Card title="Nómina simulada" icon={Wallet}><Form label="Registrar nómina" onSubmit={d=>run('payroll',d)}><Field name="id" label="Empleado" options={opts(list(w,'staff'))}/><Field name="amount" label="Importe USD" type="number" min={1}/></Form></Card><DepartmentTasks w={w} run={run} department="Recursos humanos"/></>}
     {role==='finance'&&<><PurchaseApprovals {...{w,run}}/><FinancialResults w={w}/><Records w={w} type="entry" title="Libro de movimientos" extra={<button className="outline" onClick={()=>run('close',{})}>Conciliar y cerrar</button>}/><Records w={w} type="entry" title="Cuentas por cobrar y pagar" filter={e=>['Por cobrar','Por pagar'].includes(e.account)} actions={e=>!e.settled&&<button className="outline" onClick={()=>run('settle',{id:e.id})}>{e.account==='Por cobrar'?'Registrar cobro':'Registrar pago'}</button>}/><Records w={w} type="close" title="Cierres"/><Records w={w} type="receipt" title="Recibos"/><DepartmentTasks w={w} run={run} department="Contabilidad"/></>}
-    {role==='manager'&&<><OrganizationChart {...{w,run,participant}}/><InstitutionalPlanner w={w}/><FinancialResults w={w}/><PurchaseApprovals {...{w,run}}/><Records w={w} type="budget" title="Presupuestos" actions={e=><small>Ejecutado: {money(-list(w,'entry').filter(m=>m.budget===e.id).reduce((sum,m)=>sum+m.amount,0))}</small>}/><Card title="Documentos y contratos" icon={ClipboardList}><Form label="Registrar documento" onSubmit={d=>run('document',d)}><Field name="name" label="Documento"/></Form><Rows data={list(w,'document')} render={e=><b>{e.name}</b>}/></Card><Records w={w} type="entry" title="Ingresos y egresos"/><Card title="Auditoría operativa" icon={Activity}><Rows data={w.events.slice(0,20)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {roles[e.role]}</small></div>}/></Card></>}
+    {role==='manager'&&<><OrganizationChart {...{w,run,participant}}/><InstitutionalPlanner w={w}/><FinancialResults w={w}/><PurchaseApprovals {...{w,run}}/><Records w={w} type="budget" title="Presupuestos" actions={e=><small>Ejecutado: {money(-list(w,'entry').filter(m=>m.budget===e.id).reduce((sum,m)=>sum+m.amount,0))}</small>}/><Card title="Documentos y contratos" icon={ClipboardList}><Form label="Registrar documento" onSubmit={d=>run('document',d)}><Field name="name" label="Documento"/></Form><Rows data={list(w,'document')} render={e=><b>{e.name}</b>}/></Card><Records w={w} type="entry" title="Ingresos y egresos"/><OperationsAudit w={w}/></>}
     {role==='events'&&<><EventResults world={w}/><EventOperations {...{w,run}}/><Card title="Salón principal" icon={Flag}><img className="venue-photo" src={import.meta.env.BASE_URL+'media/salon.webp'} alt="Salón de eventos, imagen referencial"/><p className="empty">Imagen referencial · consulta la capacidad y la agenda al programar.</p></Card><Records w={w} type="event" title="Salones y eventos" actions={e=>e.state!=='Cerrado'&&<button className="outline" onClick={()=>run('eventClose',{id:e.id})}>Cerrar evento</button>}/><DepartmentTasks w={w} run={run} department="Eventos"/></>}
     {role==='purchase'&&<><Records w={w} type="purchase" title="Órdenes y recepción" actions={e=>e.state!=='Por aprobar'&&e.received<e.qty&&<Form label="Recibir" onSubmit={d=>run('receive',{id:e.id,qty:d.qty})}><Field name="qty" label="Unidades" type="number" min={1} defaultValue={e.qty-e.received}/></Form>}/><InventoryTransfer {...{w,run}}/><Records w={w} type="stock" title="Existencias por ubicación"/>
       <Records w={w} type="transfer" title="Traslados de inventario"/><Card title="Alta de proveedor" icon={Box}>

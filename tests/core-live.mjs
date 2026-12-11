@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {coreClient} from '../server/entity-core.mjs';
-import {importReferenceTopology} from '../server/core-scenario.mjs';
+import {importReferenceTopology,referenceTopology} from '../server/core-scenario.mjs';
 import {verifySimulatedNucleo} from '../server/nucleo-check.mjs';
 
 const origin=new URL(process.env.CTGC_TEST_ORIGIN);
@@ -49,12 +49,20 @@ if(process.argv.includes('--after-restart')){
     }
     return response;
   });
+  const fullTopology=referenceTopology();
+  const originalSites=new Set(['hoyo','snack','tenis','piscina','golf','hipica','establos','salon','entrada']);
+  const legacyTopology={...fullTopology,relations:fullTopology.relations.filter(edge=>
+    edge.source.namespace!=='ctgc:site'||edge.type!=='operated_by'||originalSites.has(edge.source.key))};
+  assert.deepEqual(await importReferenceTopology(client,'ctgc',legacyTopology),{entities:53,relations:37});
   const first=await importReferenceTopology(client,'ctgc');
-  assert.deepEqual(first,{entities:53,relations:37});
+  assert.deepEqual(first,{entities:53,relations:52});
   assert.deepEqual(await importReferenceTopology(client,'ctgc'),first);
   await request('POST','/v1/entityization',{request_id:randomUUID(),source:'ctgc-test',entities:[]},403,'reader');
   const camera=ids.get('cam-tenis');
   await request('GET',`/v1/entities/${camera}`,null,404,'other');
+  const indoor=ids.get('cubierta');
+  assert.ok((await client.graph(indoor)).edges.some(edge=>edge.source_id===indoor&&
+    edge.target_id===ids.get('tennis-team')&&edge.type==='operated_by'));
   await request('PUT','/v1/integrations/connectors/ctgc-demo',{
     connector_id:'ctgc-demo',version:'1',protocols:['simulation'],input_event_types:['occupancy']
   });
@@ -92,5 +100,5 @@ if(process.argv.includes('--after-restart')){
     CTGC_ENTITY_TOKEN:tokens.operator,CTGC_ENTITY_NUCLEO_TOKEN:tokens.nucleo
   },(url,options)=>fetch(new URL(url.pathname+url.search,origin),options));
   assert.deepEqual(verification,{observation:true,invocation:true,simulated:true});
-  console.log('Core real sin Scorpio: autenticación, aislamiento, 53 entidades, 37 relaciones, observación y capacidad simulada, con reintentos idempotentes.');
+  console.log('Core real sin Scorpio: autenticación, aislamiento, 53 entidades, 52 relaciones, observación y capacidad simulada, con reintentos idempotentes.');
 }

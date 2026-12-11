@@ -441,14 +441,55 @@ try {
   const control=await scopedActor('Operaciones de Tenis','tennis-team','ops');
   const area=(await (await scopedRequest(control)).json()).world;
   assert.ok(area.entities.tenis);
+  assert.equal(area.entities.cubierta.unit,'tennis-team');
+  assert.equal(area.entities.racquet.unit,'tennis-team');
   for(const id of ['piscina','cam-tenis','m1'])assert.equal(area.entities[id],undefined);
   assert.equal((await scopedAction(control,'ops','task',{name:'Inspección de cancha',site:'tenis'})).status,200);
   assert.equal((await scopedAction(control,'ops','task',{name:'Fuera de ámbito',site:'piscina'})).status,403);
-  const shiftRequest={name:'Turno en Tenis',staff:'coach-tenis',site:'tenis',
+  const shiftRequest={name:'Turno en Tenis',staff:'coach-tenis',site:'cubierta',
     start:'2027-07-18T08:00:00-05:00',duration:240};
   const shifts=await Promise.all([scopedAction(personnel,'hr','scheduleShift',shiftRequest),
     scopedAction(personnel,'hr','scheduleShift',shiftRequest)]);
   assert.deepEqual(shifts.map(response=>response.status).sort(),[200,409]);
+  const shiftId=(await shifts.find(response=>response.ok).json()).world.events[0].subject;
+  const personnelHoyo=await scopedActor('Asistencia de Hoyo 19','restaurant-hoyo','hr');
+  assert.equal((await scopedAction(personnelHoyo,'hr','shiftAttendance',{id:shiftId,direction:'entrada'})).status,403);
+  assert.equal((await scopedAction(personnel,'hr','shiftAttendance',{id:shiftId,direction:'salida'})).status,409);
+  const checkIns=await Promise.all([1,2].map(()=>scopedAction(personnel,'hr','shiftAttendance',{id:shiftId,direction:'entrada'})));
+  assert.deepEqual(checkIns.map(response=>response.status).sort(),[200,409]);
+  assert.equal((await scopedAction(personnel,'hr','shiftAttendance',{id:shiftId,direction:'salida'})).status,200);
+  const rosterInput={name:'Alex Prado',position:'Auxiliar de cancha',unit:'tennis-team'};
+  assert.equal((await scopedAction(personnelHoyo,'hr','hireStaff',rosterInput)).status,403);
+  const registered=await scopedAction(personnel,'hr','hireStaff',rosterInput);
+  assert.equal(registered.status,200);
+  const registeredId=(await registered.json()).world.events[0].subject;
+  assert.equal((await scopedAction(personnel,'hr','hireStaff',rosterInput)).status,409);
+  assert.equal((await scopedAction(personnel,'hr','payroll',{id:registeredId,amount:65})).status,200);
+  const tennisManager=await scopedActor('Gerencia de Tenis','tennis-team','manager');
+  const tennisOperation=(await (await scopedRequest(tennisManager)).json()).world;
+  assert.equal(tennisOperation.entities[registeredId].position,'Auxiliar de cancha');
+  assert.equal(tennisOperation.entities[shiftId].state,'Completado');
+  assert.ok(tennisOperation.entities[shiftId].checkInAt&&tennisOperation.entities[shiftId].checkOutAt);
+  const recordedAttendance=tennisOperation.events.filter(event=>event.subject===shiftId&&event.action==='shiftAttendance');
+  assert.equal(recordedAttendance.length,2);
+  assert.ok(recordedAttendance.every(event=>event.actorName==='Asistencia de Tenis'));
+  const hoyoOperation=(await (await scopedRequest(personnelHoyo)).json()).world;
+  assert.equal(hoyoOperation.entities[registeredId],undefined);
+  assert.equal(hoyoOperation.entities[shiftId],undefined);
+  const diningManagement=(await (await scopedRequest(manager)).json()).world;
+  assert.ok(!diningManagement.events.some(event=>event.subject===shiftId||event.subject===registeredId));
+  const managerPage=await (await browser.newContext(devices['Pixel 7'])).newPage();
+  await managerPage.goto(frontend);
+  await managerPage.getByLabel('Código de la demostración').fill(tennisManager.key);
+  await managerPage.getByRole('button',{name:'Entrar',exact:true}).click();
+  const audit=managerPage.locator('[data-section="Auditoría operativa"]');
+  await audit.getByLabel('Buscar operación').fill('Turno en Tenis');
+  await audit.getByLabel('Perfil de la operación',{exact:true}).selectOption('hr');
+  await audit.getByText('Asistencia de turno registrada',{exact:true}).first().waitFor();
+  assert.equal(await audit.getByText('Asistencia de turno registrada',{exact:true}).count(),2);
+  await audit.getByRole('button',{name:'Turno en Tenis',exact:true}).first().click();
+  await managerPage.getByRole('dialog').getByText('Salida registrada',{exact:true}).waitFor();
+  await managerPage.context().close();
   const supply=await perform('purchase','purchase',{supplier:'supplier1',stock:'fruit',qty:6,requiresApproval:true});
   const requisition=supply.events[0].subject;
   assert.equal((await action('purchase','receive',{id:requisition,qty:6})).status,409);
@@ -518,6 +559,10 @@ try {
   assert.ok(delivered.some(b=>b.entities.some(e=>e.type==='Order'&&e.state.state==='Listo')));
   assert.ok(delivered.some(b=>b.relations.some(e=>e.type==='located_in'&&e.target.key==='tenis')));
   assert.ok(delivered.some(batch=>batch.provenance.action==='schedule'&&batch.provenance.participant===trainer.participant.id));
+  assert.ok(delivered.some(batch=>batch.provenance.action==='hireStaff'&&batch.relations.some(edge=>
+    edge.source.key===registeredId&&edge.type==='operated_by'&&edge.target.key==='tennis-team')));
+  assert.ok(delivered.some(batch=>batch.provenance.action==='shiftAttendance'&&batch.entities.some(entity=>
+    entity.key===shiftId&&entity.state.state==='Completado'&&entity.state.checkInAt&&entity.state.checkOutAt)));
   assert.ok(delivered.some(batch=>batch.source==='ctgc-demo-access'&&batch.provenance.event==='revoked'&&
     batch.entities.some(entity=>entity.type==='AccessGrant'&&entity.key===secondScope&&entity.state.status==='Revocado')));
   assert.ok(delivered.some(batch=>batch.source==='ctgc-demo-access'&&batch.relations.some(edge=>edge.type==='delegated_by')));

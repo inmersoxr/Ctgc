@@ -121,7 +121,7 @@ const gates = {
   modify:['waiter'], service:['member'], serve:['waiter'], releaseOrder:['kitchen'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
   purchase:['purchase'], receive:['purchase'], approvePurchase:['finance','manager'], transferStock:['purchase'], supplier:['purchase'], task:['maintenance','ops','cleaning'], serviceAsset:['maintenance'],
   advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'], eventGuest:['events'], eventTask:['events'], weddingRequest:['member'], quoteWedding:['events'], acceptWedding:['member'],
-  staff:['hr'], scheduleShift:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], newUnit:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
+  staff:['hr'], hireStaff:['hr'], scheduleShift:['hr'], shiftAttendance:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], newUnit:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
 };
 const check=(ok,message)=>{if(!ok)throw Error(message)};
 export function apply(world, role, action, data={}, key=crypto.randomUUID(), now=new Date().toISOString(), context={memberId:'m1'}) {
@@ -647,6 +647,12 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     person.balance+=amount;
     subject=add('entry','Cuota · '+person.name,{amount,account:'Por cobrar',method:'Cuota simulada',member:person.id,unit:'community'});
   }
+  if(action==='hireStaff'){
+    const unit=get(data.unit,'organization'),name=text(data.name),position=text(data.position);
+    check(!list(w,'staff').some(person=>person.unit===unit.id&&person.name.toLowerCase()===name.toLowerCase()),
+      'Ya existe una ficha de personal con ese nombre en la unidad.');
+    subject=add('staff',name,{position,unit:unit.id,department:unit.name,state:'Activo'});
+  }
   if(action==='scheduleShift'){
     const person=get(data.staff,'staff'),site=get(data.site,'site');
     const start=Date.parse(data.start),end=start+qty(data.duration,720)*60000;
@@ -655,6 +661,19 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       'El empleado ya tiene un turno en ese horario.');
     subject=add('shift',text(data.name||'Turno programado'),{staff:person.id,site:site.id,
       unit:site.unit,start,end,state:'Programado'});
+  }
+  if(action==='shiftAttendance'){
+    subject=get(data.id,'shift');
+    check(['entrada','salida'].includes(data.direction),'Selecciona entrada o salida.');
+    if(data.direction==='entrada'){
+      check(subject.state==='Programado'&&!subject.checkInAt,'La entrada de este turno ya se registró o no está disponible.');
+      subject.checkInAt=now;
+      subject.state='En curso';
+    }else{
+      check(subject.state==='En curso'&&subject.checkInAt&&!subject.checkOutAt,'Se requiere una entrada abierta para registrar la salida.');
+      subject.checkOutAt=now;
+      subject.state='Completado';
+    }
   }
   if(action==='staff') {
     subject=get(data.id,'staff');

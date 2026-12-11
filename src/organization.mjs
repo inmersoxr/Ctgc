@@ -18,8 +18,11 @@ export const organizationUnits=[
 ];
 
 export const siteUnits={
-  hoyo:'restaurant-hoyo',snack:'restaurant-snack',tenis:'tennis-team',
-  piscina:'swim-team',golf:'golf-team',hipica:'riding-team',establos:'riding-team',salon:'events-team',entrada:'spatial-unit'
+  club:'physical',admin:'direction',hoyo:'restaurant-hoyo',snack:'restaurant-snack',cocina:'gastronomy',salon:'events-team',
+  piscina:'swim-team',humeda:'swim-team',gym:'sports-unit',tenis:'tennis-team',cubierta:'tennis-team',racquet:'tennis-team',
+  golf:'golf-team',driving:'golf-team',mini:'golf-team',hipica:'riding-team',establos:'riding-team',
+  futbol:'sports-unit',basket:'sports-unit',juegos:'community',parking:'spatial-unit',entrada:'spatial-unit',
+  tecnica:'physical',bodega:'finance-unit'
 };
 
 export function addOrganizationSeed(entities){
@@ -27,6 +30,8 @@ export function addOrganizationSeed(entities){
   const coach='coach-tenis';
   entities[coach]??={id:coach,type:'staff',name:'Daniela Vintimilla',department:'Deportes',
     unit:'tennis-team',shift:'08:00 – 16:00',state:'Programado'};
+  if(entities.e1)entities.e1.unit??='physical';
+  if(entities.e2)entities.e2.unit??='restaurant-hoyo';
   for(const [id,unit] of Object.entries(siteUnits)){
     if(entities[id])entities[id].unit??=unit;
   }
