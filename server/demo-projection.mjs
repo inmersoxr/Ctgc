@@ -12,6 +12,7 @@ const ref = e => ({namespace:'ctgc:'+e.type,key:e.id});
 
 export function operationBatch(before, after) {
   const event = after.events[0];
+  const observation = event.action==='observe' ? after.entities[event.subject] : null;
   const entities = new Map();
   const mapEntity = entity => {
     const {id,type,name,tableSession,...state} = entity;
@@ -34,8 +35,10 @@ export function operationBatch(before, after) {
     }
   }
   return {
-    request_id:event.id,source:'ctgc-demo-operations',evidence_kind:'asserted',
-    provenance:{revision:event.revision,action:event.action,role:event.role,...(event.actor?{participant:event.actor}:{})},
+    request_id:event.id,source:'ctgc-demo-operations',evidence_kind:observation?'observation':'asserted',
+    provenance:{revision:event.revision,action:event.action,role:event.role,
+      ...(event.actor?{participant:event.actor}:{}),
+      ...(observation?{simulated:true,source:observation.source,observed_at:observation.at,confidence:observation.confidence}:{})},
     entities:[...entities.values()],relations
   };
 }

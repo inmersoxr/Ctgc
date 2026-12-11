@@ -13,6 +13,9 @@ const frontend = 'http://127.0.0.1:4310';
 const access = randomBytes(32).toString('base64url');
 const coreToken = process.env.CTGC_TEST_CORE_TOKEN ?? randomBytes(32).toString('base64url');
 const delivered = [];
+const attempts = new Map();
+const testRetry = process.env.CTGC_TEST_OUTBOX_RETRY==='1';
+let failedBatch;
 const bundle = resolve(process.argv[2]);
 const worker = new Miniflare(convertV4MiniflareOptions({
   resourcePersistencePath:join(folder,'storage'),
@@ -25,7 +28,15 @@ const worker = new Miniflare(convertV4MiniflareOptions({
     assert.equal(request.headers.get('Authorization'),'Bearer '+coreToken);
     const url = new URL(request.url);
     assert.equal(url.host,'ctgc-core.test');
-    if (url.pathname==='/v1/entityization') delivered.push(await request.clone().json());
+    if (url.pathname==='/v1/entityization') {
+      const batch=await request.clone().json();
+      attempts.set(batch.request_id,(attempts.get(batch.request_id)??0)+1);
+      if (testRetry&&!failedBatch) {
+        failedBatch=batch.request_id;
+        return new Response(null,{status:503});
+      }
+      delivered.push(batch);
+    }
     if (process.env.CTGC_TEST_CORE_HTTP) {
       const next = new URL(url.pathname+url.search,process.env.CTGC_TEST_CORE_HTTP);
       assert.equal(next.hostname,'127.0.0.1');
@@ -176,17 +187,40 @@ try {
   assert.equal((await scopedAction(trainer,'sports','schedule',{...classInput,site:'golf'})).status,403);
   assert.equal((await scopedAction(trainer,'sports','schedule',classInput)).status,200);
 
+  const reservation = world.events[0].subject;
+  const observed = await action('security','observe',{camera:'cam-tenis',kind:'Conteo anónimo',value:16});
+  assert.equal(observed.status,200);
+  const observationId=(await observed.json()).world.events[0].subject;
+  const confirmed=await action('security','confirm',{id:observationId,department:'Mantenimiento',blocking:true});
+  assert.equal(confirmed.status,200);
+  const incident=(await confirmed.json()).world;
+  const task=Object.values(incident.entities).find(entity=>entity.observation===observationId);
+  assert.equal(incident.entities[reservation].state,'Afectada');
+  for(let step=0;step<3;step++)assert.equal((await action('maintenance','advance',{id:task.id})).status,200);
+  const recovery=(await (await request('/api/demo',{headers})).json()).world;
+  assert.equal(recovery.entities[reservation].state,'Confirmada');
+  assert.equal(recovery.entities[observationId].state,'Resuelta');
   let pending = -1;
-  for (let i=0;i<30;i++) {
+  if(testRetry){
+    assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');
+    assert.ok((await (await request('/api/demo',{headers})).json()).corePending>0,'La cola conserva las operaciones pendientes.');
+  }
+  for (let i=0;i<(testRetry?115:30);i++) {
     pending=(await (await request('/api/demo',{headers})).json()).corePending;
     if (pending===0) break;
     await delay(350);
   }
   assert.equal(pending,0,'Las operaciones deben salir de la cola al quedar confirmadas en Core.');
+  if(testRetry){
+    assert.equal(attempts.get(failedBatch),2,'Se reintentó el mismo lote.');
+    assert.equal(delivered.filter(batch=>batch.request_id===failedBatch).length,1,'El lote solo se confirmó una vez.');
+  }
   assert.ok(delivered.some(b=>b.entities.some(e=>e.type==='Order'&&e.state.state==='Listo')));
   assert.ok(delivered.some(b=>b.relations.some(e=>e.type==='located_in'&&e.target.key==='tenis')));
   assert.ok(delivered.some(batch=>batch.provenance.action==='schedule'&&batch.provenance.participant===trainer.participant.id));
-  console.log('Delegación, aceptación única, acceso por restaurante y revocación en cascada verificados.');
+  assert.ok(delivered.some(batch=>batch.evidence_kind==='observation'&&batch.provenance.source==='cam-tenis'&&
+    batch.provenance.confidence===0.91&&batch.provenance.simulated&&batch.entities.some(entity=>entity.key===observationId)));
+  console.log('Delegación, revocación, observación espacial e inspección verificadas.');
 
 } finally {
   await browser?.close();
