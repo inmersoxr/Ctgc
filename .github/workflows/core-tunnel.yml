@@ -34,27 +34,50 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Check readiness and SQLite
+      - name: Check readiness, SQLite and the authentication boundary
         env:
+          CTGC_TUNNEL_MODE: ${{ inputs.mode }}
           CTGC_TUNNEL_ORIGIN: ${{ inputs.mode == 'import' && secrets.CTGC_ENTITY_ORIGIN || inputs.probe_origin }}
         run: |
           node --input-type=module <<'JS'
           try {
             const origin = process.env.CTGC_TUNNEL_ORIGIN;
+            const isImport = process.env.CTGC_TUNNEL_MODE === 'import';
             if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/.test(origin ?? '')) {
-              throw new Error('Configura el origen HTTPS de Cloudflare Quick Tunnel.');
+              throw new Error(isImport
+                ? 'Configura el secreto CTGC_ENTITY_ORIGIN con el origen HTTPS de Cloudflare Quick Tunnel.'
+                : 'Introduce el origen HTTPS de Cloudflare Quick Tunnel.');
             }
             console.log('::add-mask::' + origin);
-            const response = await fetch(new URL('/ready', origin), {
+            const request = (path, options) => fetch(new URL(path, origin), {
+              ...options,
               redirect: 'error',
               signal: AbortSignal.timeout(12000)
             });
+            const response = await request('/ready');
             if (!response.ok) throw new Error('El endpoint público respondió HTTP ' + response.status + '.');
             const {status, api_version, database_schema_version} = await response.json();
             if (status !== 'ready' || api_version !== 'v1' || !Number.isInteger(database_schema_version)) {
               throw new Error('El endpoint no confirmó disponibilidad de Entity Core v1 y SQLite.');
             }
             console.log('Entity Core v1 disponible. Esquema SQLite: ' + database_schema_version);
+            const unauthenticated = await request('/v1/context/status');
+            if (unauthenticated.status !== 401) {
+              throw new Error('El endpoint de datos debía exigir autenticación. HTTP ' + unauthenticated.status + '.');
+            }
+            console.log('Core exige autenticación para el endpoint de datos.');
+            const browser = await request('/v1/context/status', {
+              method: 'OPTIONS',
+              headers: {
+                Origin: 'https://inmersoxr.github.io',
+                'Access-Control-Request-Method': 'GET',
+                'Access-Control-Request-Headers': 'authorization'
+              }
+            });
+            console.log('Preflight Pages → Core: HTTP ' + browser.status + '.');
+            if (!browser.ok || !browser.headers.get('access-control-allow-origin')) {
+              console.log('El endpoint requiere un backend de aplicación para que CTGC en Pages pueda usarlo.');
+            }
           } catch (error) {
             console.error(error.message);
             process.exitCode = 1;
