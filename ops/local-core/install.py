@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import getpass
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ CLOUDFLARED = {
 QUICK_URL = re.compile(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com\b")
 HOSTNAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]+", re.I)
 BIND = re.compile(r"Uvicorn running on http://127\.0\.0\.1:(\d+)\b")
+PAIR_ENDPOINT = "https://ctgc-demo-api.drbrownlabs.workers.dev/api/demo/core/pair"
 
 
 class RefuseRedirect(HTTPRedirectHandler):
@@ -94,13 +96,21 @@ def local_probe(state):
     return path.read_text(encoding="ascii").strip()
 
 
-def configure_auth(state, grant, probe):
+def pair_token(pairing_key, nonce):
+    if not re.fullmatch(r"[a-f0-9]{64}", pairing_key):
+        raise RuntimeError("El manifiesto de vinculación de CTGC es inválido.")
+    return hmac.digest(bytes.fromhex(pairing_key), f"ctgc-core-data/v1\n{nonce}".encode("ascii"), "sha256").hex()
+
+
+def configure_auth(state, grant, probe, linked_token=None):
     fingerprint = grant.get("cloud_token_sha256", "")
     nucleo_fingerprint = grant.get("nucleo_token_sha256", "")
     if grant.get("core_commit") != PINNED_CORE or not all(
         re.fullmatch(r"[a-f0-9]{64}", value) for value in (fingerprint, nucleo_fingerprint)
     ):
         raise RuntimeError("El manifiesto no corresponde al paquete de Core preparado.")
+    if linked_token:
+        fingerprint = sha256_text(linked_token)
     path = state / "clients.json"
     clients = {"spaces": ["ctgc"], "clients": [
         {"space": "ctgc", "actor": "ctgc-cloud-importer", "sha256": fingerprint,
@@ -117,6 +127,9 @@ def configure_auth(state, grant, probe):
 
 
 def python_runtime(state, source):
+    bundled = ROOT / "runtime" / "python.exe"
+    if os.name == "nt" and bundled.is_file():
+        return bundled
     lock = source / "requirements.lock"
     folder = state / "venv"
     executable = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -144,6 +157,11 @@ def cloudflared_runtime(state):
     expected = CLOUDFLARED.get(asset)
     if not expected:
         raise RuntimeError(f"El paquete de cloudflared no contempla esta plataforma ({system}/{arch}).")
+    bundled = ROOT / "runtime" / "cloudflared.exe"
+    if os.name == "nt" and bundled.is_file():
+        if sha256_file(bundled) != expected:
+            raise RuntimeError("El ejecutable de cloudflared incluido no coincide con el publicado.")
+        return bundled
     target = state / f"{CLOUDFLARED_RELEASE}-{asset}"
     if target.exists() and sha256_file(target) == expected:
         return target
@@ -218,10 +236,12 @@ def verify(origin, probe):
     return origin
 
 
-def await_origin(log, matcher, process, probe, origin=None, timeout=120):
+def await_origin(log, matcher, process, probe, origin=None, timeout=120, host=None):
     deadline = time.monotonic() + timeout
     detail = "esperando el endpoint"
     while time.monotonic() < deadline:
+        if host is not None and host.poll() is not None:
+            raise RuntimeError("Core dejó de responder durante la conexión del túnel.")
         if process.poll() is not None:
             raise RuntimeError(f"El proceso se detuvo. Revisa {log}.")
         match = matcher(log.read_text(encoding="utf-8", errors="replace")) if matcher else None
@@ -235,8 +255,8 @@ def await_origin(log, matcher, process, probe, origin=None, timeout=120):
     raise RuntimeError(f"El endpoint no quedó listo ({detail}). Revisa {log}.")
 
 
-def cloudflared_command(binary, state, local, hostname):
-    command = [str(binary), "tunnel", "--no-autoupdate", "--protocol", "http2"]
+def cloudflared_command(binary, state, local, hostname, protocol="http2"):
+    command = [str(binary), "tunnel", "--no-autoupdate", "--protocol", protocol]
     if not hostname:
         return command + ["--url", local]
     path = state / "tunnel-token"
@@ -246,6 +266,106 @@ def cloudflared_command(binary, state, local, hostname):
             raise RuntimeError("Introduce el token puro del túnel.")
         write_private(path, token)
     return command + ["run", "--token-file", str(path)]
+
+
+def register_tunnel(endpoint, pairing_key, nonce):
+    issued_at = int(time.time() * 1000)
+    payload = json.dumps({"origin": endpoint, "issuedAt": issued_at, "nonce": nonce}).encode("ascii")
+    message = f"{endpoint}\n{issued_at}\n{nonce}".encode("ascii")
+    signature = hmac.digest(bytes.fromhex(pairing_key), message, "sha256").hex()
+    request = Request(PAIR_ENDPOINT, data=payload, headers={
+        "Content-Type": "application/json", "Authorization": "CTGC-Pair " + signature
+    })
+    with build_opener(RefuseRedirect()).open(request, timeout=15) as response:
+        if json.load(response).get("paired") is not True:
+            raise RuntimeError("CTGC no confirmó la vinculación.")
+
+
+def prepare_topology(local, token):
+    opener = build_opener(RefuseRedirect(), ProxyHandler({}))
+    for batch in read_json(ROOT / "bootstrap.json"):
+        request = Request(local + "/v1/entityization", data=json.dumps(batch).encode("utf-8"),
+                          headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+        with opener.open(request, timeout=12) as response:
+            ack = json.load(response)
+        if any(len(ack.get(field, [])) != len(batch[field]) for field in ("entities", "relations")):
+            raise RuntimeError("Core no confirmó la topología de CTGC.")
+
+
+def find_tunnel(log):
+    matches = QUICK_URL.findall(log)
+    return matches[-1] if matches else None
+
+
+def wait_with_core(core, delay):
+    try:
+        core.wait(timeout=delay)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def supervise_tunnel(core, state, local, probe, hostname, pairing_key, nonce):
+    delay = 3
+    attempt = 0
+    tunnel_log = state / "tunnel.log"
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith("TUNNEL_")}
+    while core.poll() is None:
+        tunnel = None
+        try:
+            binary = cloudflared_runtime(state)
+            protocol = ("http2", "quic")[attempt % 2]
+            command = cloudflared_command(binary, state, local, hostname, protocol)
+            if tunnel_log.exists():
+                tunnel_log.replace(state / "tunnel.previous.log")
+            tunnel = start_process(command, state, tunnel_log, env)
+            endpoint = await_origin(tunnel_log, find_tunnel, tunnel, probe,
+                                    origin="https://" + hostname.lower() if hostname else None,
+                                    timeout=40, host=core)
+            print("Endpoint HTTPS:", endpoint, flush=True)
+            delay = 3
+            paired = False
+            reported_pairing_error = False
+            failures = 0
+            renewal = 0
+            # Managed tunnels keep their independently configured origin and credential.
+            automatic = pairing_key and not hostname
+            while core.poll() is None and tunnel.poll() is None:
+                if time.monotonic() >= renewal:
+                    try:
+                        verify(endpoint, probe)
+                        failures = 0
+                    except (OSError, ValueError, RuntimeError):
+                        failures += 1
+                        if failures >= 3:
+                            raise RuntimeError("El túnel dejó de responder por HTTPS.")
+                        renewal = time.monotonic() + 10
+                        continue
+                    renewal = time.monotonic() + 60
+                    if automatic:
+                        try:
+                            register_tunnel(endpoint, pairing_key, nonce)
+                            if not paired:
+                                print("Vinculado automáticamente con CTGC.", flush=True)
+                            paired = True
+                            reported_pairing_error = False
+                        except (OSError, ValueError, RuntimeError):
+                            if not reported_pairing_error:
+                                print("CTGC aún no confirmó el vínculo. Se reintentará automáticamente.", flush=True)
+                                reported_pairing_error = True
+                            paired = False
+                            renewal = time.monotonic() + 20
+                wait_with_core(core, 2)
+            if core.poll() is None:
+                raise RuntimeError("Cloudflare cerró el túnel.")
+        except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError):
+            if core.poll() is None:
+                print(f"El túnel HTTPS se volverá a intentar en {delay} s. Core local sigue activo.", flush=True)
+        finally:
+            stop(tunnel)
+        if core.poll() is None:
+            wait_with_core(core, delay)
+            attempt += 1
+            delay = min(delay * 2, 60)
 
 
 def main():
@@ -265,15 +385,18 @@ def main():
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
     with session_lock(state):
         probe = local_probe(state)
-        auth = configure_auth(state, read_json(ROOT / "grant.json"), probe)
+        grant = read_json(ROOT / "grant.json")
+        pairing_key = None if args.hostname or args.local_only else grant.get("pairing_key")
+        nonce = secrets.token_hex(16)
+        linked_token = pair_token(pairing_key, nonce) if pairing_key else None
+        auth = configure_auth(state, grant, probe, linked_token)
         executable = python_runtime(state, source)
-        cloudflared = cloudflared_runtime(state) if not args.local_only else None
-        core = tunnel = None
+        core = None
         try:
             core_log = state / "core.log"
             # Named routes need a stable port. Uvicorn can allocate a free port for Quick Tunnel.
             port = "8011" if args.hostname else "0"
-            core = start_process([str(executable), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+            core = start_process([str(executable), "-E", "-s", "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
                                   "--port", port], source, core_log, core_environment(state, auth))
 
             def find_core(log):
@@ -282,26 +405,18 @@ def main():
 
             local = await_origin(core_log, find_core, core, probe)
             print("Core local:", local, flush=True)
-            if cloudflared:
-                tunnel_log = state / "tunnel.log"
-                command = cloudflared_command(cloudflared, state, local, args.hostname)
-                env = {k:v for k,v in os.environ.items() if not k.upper().startswith("TUNNEL_")}
-                tunnel = start_process(command, state, tunnel_log, env)
-
-                def find_tunnel(log):
-                    matches = QUICK_URL.findall(log)
-                    return matches[-1] if matches else None
-
-                endpoint = await_origin(tunnel_log, find_tunnel, tunnel, probe,
-                                        origin="https://" + args.hostname.lower() if args.hostname else None)
-                print("Endpoint HTTPS:", endpoint, flush=True)
-                print("Comparte solo esa URL y deja esta ventana abierta.", flush=True)
+            if linked_token:
+                try:
+                    prepare_topology(local, linked_token)
+                except (OSError, ValueError, RuntimeError):
+                    print("Core local sigue activo. CTGC sincronizará los cambios operativos al vincularse.", flush=True)
             print("Ctrl+C detiene los servicios y conserva SQLite.", flush=True)
-            while core.poll() is None and (tunnel is None or tunnel.poll() is None):
-                time.sleep(1)
-            raise RuntimeError(f"Un proceso se detuvo. Revisa los registros locales en {state}.")
+            if args.local_only:
+                core.wait()
+            else:
+                supervise_tunnel(core, state, local, probe, args.hostname, pairing_key, nonce)
+            raise RuntimeError(f"Entity Core se detuvo. Registro local: {core_log}.")
         finally:
-            stop(tunnel)
             stop(core)
 
 

@@ -1,27 +1,19 @@
-ENTITY CORE PARA CTGC · DEMO TEMPORAL EN WINDOWS
+ENTITY CORE PARA CTGC · INSTALADOR PRIVADO PARA WINDOWS
 
-1. Necesitas Python 3.12 de 64 bits. Extrae el paquete completo.
-2. Abre la carpeta extraída y ejecuta Iniciar-CTGC.cmd.
-   Alternativa desde PowerShell: py -3.12 .\install.py
-3. Cuando aparezca "Endpoint HTTPS", copia solo esa URL al chat de Codex.
-   Deja la ventana abierta y evita que la computadora se suspenda.
+Abre Entity-Core-CTGC-Reconecta.exe con doble clic. Incluye Python, Entity Core,
+las dependencias y Cloudflare Tunnel. Reutiliza los datos SQLite en
+%LOCALAPPDATA%\CTGC\EntityCore.
 
-La primera vez se crea un entorno Python aislado, se instalan las versiones
-de dependencias fijadas por Core y se descarga cloudflared verificando SHA-256.
-La autenticación de Core y SQLite quedan en %LOCALAPPDATA%\CTGC\EntityCore.
-El paquete solo trae los hashes de ambas credenciales de Cloud. El instalador
-prueba que la ruta /v1 rechaza accesos anónimos y que el HTTPS llega al mismo Core.
+La ventana confirma primero «Core local» y después «Vinculado automáticamente
+con CTGC». El instalador registra el túnel HTTPS y renueva su vínculo.
+Si el túnel se corta, intenta recuperarlo mientras Core local sigue activo.
 
-No requiere Docker, PostgreSQL, PostGIS ni Scorpio. Core escucha únicamente
-en loopback y cloudflared abre la conexión saliente. El grafo de entidades,
-la entidadización y las capacidades se ejecutan en el Core original con SQLite.
+La demo de CTGC en GitHub Pages usa su propio Worker y almacenamiento
+persistente. Puede operar desde varios dispositivos mientras Core está
+desconectado. Los cambios pendientes se sincronizan al restablecer el vínculo.
 
-Ctrl+C detiene los dos procesos y conserva la base de datos. Al volver a
-ejecutar, Quick Tunnel puede asignar otra URL. El modo predeterminado no
-requiere cuenta de Cloudflare. Si solo quieres comprobar Core localmente,
-usa py -3.12 .\install.py --local-only.
+El ejecutable es un archivo privado de instalación para el propietario del
+entorno. Usa una credencial específica para vincular Core, con una credencial
+de datos distinta en cada inicio. Conserva el ejecutable en privado.
 
-TÚNEL ADMINISTRADO OPCIONAL
-En Cloudflare Zero Trust, una ruta pública debe apuntar a http://127.0.0.1:8011.
-Ejecuta py -3.12 .\install.py --hostname TU.DOMINIO. El script pide el token de
-Cloudflare por entrada oculta y lo guarda localmente. Usa el token puro.
+Ctrl+C detiene los servicios y conserva la base de datos.

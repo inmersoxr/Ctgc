@@ -3,7 +3,9 @@ import {chromium,devices} from 'playwright-core';
 
 const {CTGC_PUBLISHED_URL,CTGC_DEMO_KEY,CHROMIUM} = process.env;
 assert.ok(CTGC_PUBLISHED_URL&&CTGC_DEMO_KEY,'Falta configuración de verificación.');
-const release=await fetch(new URL('ctgc-release.json',CTGC_PUBLISHED_URL),{signal:AbortSignal.timeout(12000),redirect:'error'});
+const releaseUrl=new URL('ctgc-release.json',CTGC_PUBLISHED_URL);
+if(process.env.CTGC_EXPECTED_REVISION)releaseUrl.searchParams.set('revision',process.env.CTGC_EXPECTED_REVISION);
+const release=await fetch(releaseUrl,{signal:AbortSignal.timeout(12000),redirect:'error',cache:'no-store'});
 assert.equal(release.status,200);
 const {worker,revision}=await release.json();
 assert.equal(worker,'https://ctgc-demo-api.drbrownlabs.workers.dev','La versión publicada debe usar el Worker autorizado de CTGC.');

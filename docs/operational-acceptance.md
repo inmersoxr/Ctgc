@@ -14,3 +14,11 @@ Alcance vigente: especificación integral de siete familias del 10 de diciembre,
 La reserva de almuerzo puede incorporar a Juan y Pedro tras aceptar la salida de golf en sus propias sesiones. Los dos ven la comida en sus agendas. El titular conserva el control de la reserva y del pedido asociado. La cena queda ligada a los participantes familiares seleccionados.
 
 Prioridad operativa: cerrar publicación, aplicar identidad y autorización estructural, y después profundizar por circuito con pruebas de interacción, concurrencia, persistencia y evidencias en la versión publicada. Solo se da por aceptado un recorrido cuando sus operaciones y consecuencias se demuestran. La interfaz y el estado conectados prevalecen en la publicación una vez certificados; el modo local se conserva para pruebas y presentación offline.
+
+## Publicación y reconexión
+
+La disponibilidad de la demo se verifica contra su propio Worker y SQLite. El acceso, las operaciones, los permisos y la publicación web continúan cuando Entity Core está fuera de línea. La cola de sincronización se mantiene en el Worker.
+
+Entity-Core-CTGC-Reconecta.exe es el instalador privado. Reutiliza la carpeta de datos de Windows, conserva el proceso de Core si se pierde el túnel y alterna HTTP/2 y QUIC al reintentar. Vincula el nuevo origen HTTPS al Worker de CTGC con una solicitud firmada y una credencial de datos por sesión. El vínculo caduca si el instalador deja de renovarlo. El proceso automático usa la configuración existente de CTGC en GitHub.
+
+La arquitectura de publicación se verificó primero en la ejecución 48809146594. La certificación en el equipo Windows requiere que ese equipo ejecute Core. Hasta ese momento, el estado de producción y la sincronización se verifican de forma independiente.

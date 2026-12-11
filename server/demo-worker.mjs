@@ -3,6 +3,7 @@ import {apply,roles,seed} from '../src/world.mjs';
 import {addOrganizationSeed} from '../src/organization.mjs';
 import {addRestaurantCatalog} from '../src/restaurant-catalog.mjs';
 import {coreClient} from './entity-core.mjs';
+import {leaseMilliseconds,pairedCoreToken,pairingObject,signedPairing} from './core-pairing.mjs';
 import {operationBatch} from './demo-projection.mjs';
 import {projectionNamespace,queueProjection} from './queue-projection.mjs';
 import {findParticipant,grantRequest,installParticipantAccess,operationalAudit,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
@@ -48,6 +49,11 @@ async function route(request,env) {
   if (origin && origin !== env.CTGC_FRONTEND_ORIGIN) return fail('Origen no autorizado.',403);
   const url=new URL(request.url);
   const path=url.pathname;
+  if(path==='/api/demo/core/pair'){
+    if(origin)return fail('Usa el instalador de Entity Core para vincular el túnel.',403);
+    if(request.method!=='POST')return fail('Método no permitido.',405);
+    return env.CTGC.getByName(pairingObject).fetch(request);
+  }
   const practice=url.searchParams.get('scenario')==='practice';
   const table = tableRoute.test(path);
   const coreGraph=/^\/api\/demo\/core\/graph\/[a-zA-Z0-9:-]+$/.test(path);
@@ -137,7 +143,7 @@ export class ClubDemo extends DurableObject {
     const reference=knownReference(namespace,key);
     if(!reference)return fail('El Worker aún no tiene un acuse de Core para esta entidad.',404);
     try{
-      const client=coreClient(this.env);
+      const client=await this.coreRemote();
       const location=locationRelation[entity.type];
       const [graph,record]=await Promise.all([
         client.graph(reference.core_id),location?client.readEntity(reference.core_id):null
@@ -165,9 +171,42 @@ export class ClubDemo extends DurableObject {
     }
   }
 
+  async activeCorePairing() {
+    const link=await this.storage.get('paired-core');
+    return link&&Date.now()-link.issuedAt<leaseMilliseconds?link:null;
+  }
+
+  async coreRemote() {
+    const link=await this.env.CTGC.getByName(pairingObject).activeCorePairing();
+    if(!link)return coreClient(this.env);
+    return coreClient({...this.env,CTGC_ENTITY_ORIGIN:link.origin,
+      CTGC_ENTITY_TOKEN:await pairedCoreToken(this.env.CTGC_ENTITY_TOKEN,link.nonce)});
+  }
+
+  async pairCore(request) {
+    const proposal=await signedPairing(request,this.env.CTGC_ENTITY_TOKEN);
+    if(!proposal)return fail('El instalador no pudo autenticar el vínculo.',401);
+    const current=await this.storage.get('paired-core');
+    if(current?.issuedAt>proposal.issuedAt)return fail('El vínculo recibido ya fue reemplazado.',409);
+    try {
+      const token=await pairedCoreToken(this.env.CTGC_ENTITY_TOKEN,proposal.nonce);
+      await coreClient({...this.env,CTGC_ENTITY_ORIGIN:proposal.origin,CTGC_ENTITY_TOKEN:token}).verifySpace();
+    } catch {
+      return fail('El túnel aún no confirma el espacio CTGC.',503);
+    }
+    const linked=await this.storage.transaction(async txn=>{
+      const latest=await txn.get('paired-core');
+      if(latest?.issuedAt>proposal.issuedAt)return false;
+      await txn.put('paired-core',proposal);
+      return true;
+    });
+    return linked?json({paired:true}):fail('El vínculo recibido ya fue reemplazado.',409);
+  }
+
   async fetch(request) {
     const url=new URL(request.url);
     const path=url.pathname;
+    if(path==='/api/demo/core/pair')return this.pairCore(request);
     const practice=url.searchParams.get('scenario')==='practice';
     if(practice)this.sql.exec('INSERT OR IGNORE INTO practice_state VALUES (1,?)',crypto.randomUUID());
     const table = path.match(tableRoute);
@@ -194,7 +233,7 @@ export class ClubDemo extends DurableObject {
     if (path === '/api/demo/core') {
       if (!presenter) return fail('Esta consulta está reservada para la administración.',403);
       try {
-        await coreClient(this.env).verifySpace();
+        await (await this.coreRemote()).verifySpace();
         return json({space:this.env.CTGC_ENTITY_SPACE,connected:true});
       } catch {
         return fail('Entity Core no confirmó la conexión.',503);
@@ -247,13 +286,16 @@ export class ClubDemo extends DurableObject {
   }
 
   async alarm() {
-    const core = coreClient(this.env);
+    let core;
     for (let i=0;i<12;i++) {
       const row = this.sql.exec('SELECT seq,payload FROM outbox ORDER BY seq LIMIT 1').toArray()[0];
       if (!row) return;
       const batch=JSON.parse(row.payload);
       let result;
-      try { result=await core.entityize(batch); }
+      try {
+        core??=await this.coreRemote();
+        result=await core.entityize(batch);
+      }
       catch {
         await this.storage.setAlarm(Date.now()+30000);
         return;

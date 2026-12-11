@@ -38,8 +38,11 @@ jobs:
       - run: npm exec -- wrangler deploy --dry-run --outdir "$RUNNER_TEMP/ctgc-bundle"
       - name: Verify the connected demo in two browser sessions
         run: |
-          npx playwright-core install --with-deps chromium
-          export CHROMIUM=$(node --input-type=module -e "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())")
+          export CHROMIUM="$(command -v google-chrome || true)"
+          if [[ -z "$CHROMIUM" ]]; then
+            npx playwright-core install --with-deps chromium
+            export CHROMIUM="$(node --input-type=module -e "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())")"
+          fi
           node tests/connected-browser.mjs "$RUNNER_TEMP/ctgc-bundle/demo-worker.js"
   deploy:
     if: github.ref == 'refs/heads/main' && inputs.deploy
@@ -124,7 +127,6 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npx playwright-core install --with-deps chromium
       - name: Open the published demo from mobile, tablet and desktop sessions
         env:
           CTGC_PUBLISHED_URL: https://inmersoxr.github.io/Ctgc/
@@ -134,7 +136,11 @@ jobs:
           CTGC_DEMO_KEY: ${{ secrets.CTGC_DEMO_KEY }}
         run: |
           set -euo pipefail
-          export CHROMIUM=$(node --input-type=module -e "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())")
+          export CHROMIUM="$(command -v google-chrome || true)"
+          if [[ -z "$CHROMIUM" ]]; then
+            npx playwright-core install --with-deps chromium
+            export CHROMIUM="$(node --input-type=module -e "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())")"
+          fi
           export CTGC_DEMO_KEY="$(node scripts/demo-key.mjs)"
           echo "::add-mask::$CTGC_DEMO_KEY"
           unset CTGC_ENTITY_TOKEN
