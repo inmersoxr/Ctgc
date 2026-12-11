@@ -1,6 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ctgc-demo-api",
+  "account_id": "05c3eb3b0c05413d604a3f0fb6522940",
+  "workers_dev": true,
   "main": "server/demo-worker.mjs",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["fetch_redirect_error"],

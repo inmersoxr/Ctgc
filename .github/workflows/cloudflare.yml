@@ -37,27 +37,45 @@ jobs:
           npx playwright-core install --with-deps chromium
           export CHROMIUM=$(node --input-type=module -e "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())")
           node tests/connected-browser.mjs "$RUNNER_TEMP/ctgc-bundle/demo-worker.js"
-      - name: Check Cloudflare authorization
-        if: inputs.deploy
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.deploy
+    needs: worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment:
+      name: ctgc-cloudflare
+      url: ${{ steps.release.outputs.worker_url }}
+    outputs:
+      worker_url: ${{ steps.release.outputs.worker_url }}
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Check deployment authorization
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
           CTGC_ENTITY_ORIGIN: ${{ secrets.CTGC_ENTITY_ORIGIN }}
         run: |
           missing=0
-          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CTGC_ENTITY_TOKEN CTGC_ENTITY_ORIGIN; do
+          for name in CLOUDFLARE_API_TOKEN CTGC_ENTITY_TOKEN CTGC_ENTITY_ORIGIN; do
             if [[ -z "${!name}" ]]; then
               echo "::error::El secreto de Actions $name no está disponible en este repositorio."
               missing=1
             fi
           done
           exit "$missing"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
       - name: Deploy Worker and check upstream authentication
-        if: inputs.deploy
+        id: release
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
           CTGC_ENTITY_ORIGIN: ${{ secrets.CTGC_ENTITY_ORIGIN }}
           CTGC_DEMO_KEY: ${{ secrets.CTGC_DEMO_KEY }}
@@ -73,3 +91,44 @@ jobs:
           CTGC_ENTITY_SPACE=ctgc node scripts/core-preflight.mjs
           npm exec -- wrangler deploy --secrets-file "$bindings"
           node scripts/verify-worker-deploy.mjs
+
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.deploy
+    needs: deploy
+    uses: ./.github/workflows/pages.yml
+    with:
+      worker_url: ${{ needs.deploy.outputs.worker_url }}
+    permissions:
+      contents: read
+      deployments: read
+      pages: write
+      id-token: write
+
+  verify-publication:
+    if: github.ref == 'refs/heads/main' && inputs.deploy
+    needs: [deploy, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright-core install --with-deps chromium
+      - name: Open the published demo from mobile and desktop sessions
+        env:
+          CTGC_PUBLISHED_URL: https://inmersoxr.github.io/Ctgc/
+          CTGC_PUBLISHED_WORKER: ${{ needs.deploy.outputs.worker_url }}
+          CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
+          CTGC_DEMO_KEY: ${{ secrets.CTGC_DEMO_KEY }}
+        run: |
+          set -euo pipefail
+          export CHROMIUM=$(node --input-type=module -e "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())")
+          export CTGC_DEMO_KEY="$(node scripts/demo-key.mjs)"
+          echo "::add-mask::$CTGC_DEMO_KEY"
+          unset CTGC_ENTITY_TOKEN
+          node tests/published-browser.mjs

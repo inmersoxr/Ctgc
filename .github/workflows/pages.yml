@@ -4,9 +4,16 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      worker_url:
+        description: Origen del Worker verificado por el workflow de publicación
+        type: string
+        default: ''
 
 permissions:
   contents: read
+  deployments: read
 
 concurrency:
   group: github-pages
@@ -15,6 +22,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      worker_url: ${{ steps.backend.outputs.origin }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,9 +32,20 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Resolve the verified Worker release
+        id: backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CTGC_RELEASE_ORIGIN: ${{ inputs.worker_url }}
+        run: node scripts/pages-worker-origin.mjs
       - run: npm run build
         env:
-          VITE_CTGC_WORKER_URL: ${{ vars.CTGC_WORKER_URL }}
+          VITE_CTGC_WORKER_URL: ${{ steps.backend.outputs.origin }}
+      - name: Record the public build configuration
+        env:
+          CTGC_WORKER_URL: ${{ steps.backend.outputs.origin }}
+        run: |
+          node --input-type=module -e 'const {CTGC_WORKER_URL,GITHUB_SHA}=process.env; console.log(JSON.stringify({worker:CTGC_WORKER_URL,revision:GITHUB_SHA}));' > dist/ctgc-release.json
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
@@ -46,9 +66,25 @@ jobs:
       - name: Verify published application
         env:
           PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+          CTGC_WORKER_URL: ${{ needs.build.outputs.worker_url }}
         run: |
           page="${PAGES_URL%/}/"
           curl --fail --silent --show-error --retry 6 --retry-all-errors --retry-delay 5 --max-time 20 "$page" -o /tmp/ctgc-index.html
           grep -Fq 'Entity Intelligent Club' /tmp/ctgc-index.html
           curl --fail --silent --show-error --retry 6 --retry-all-errors --retry-delay 5 --max-time 20 "${page}media/ctgc.glb" -o /tmp/ctgc.glb
           node --input-type=module -e 'import { readFileSync } from "node:fs"; if (readFileSync("/tmp/ctgc.glb").subarray(0, 4).toString() !== "glTF") process.exit(1);'
+          for attempt in {1..10}; do
+            if curl --fail --silent --max-time 12 "${page}ctgc-release.json?revision=$GITHUB_SHA" -o /tmp/ctgc-release.json &&
+              node --input-type=module -e 'import { readFileSync } from "node:fs"; const release=JSON.parse(readFileSync("/tmp/ctgc-release.json")); if (release.revision!==process.env.GITHUB_SHA || release.worker!==process.env.CTGC_WORKER_URL) process.exit(1);'; then
+              if [[ -n "$CTGC_WORKER_URL" ]]; then
+                curl --fail --silent --show-error --max-time 15 -X OPTIONS "$CTGC_WORKER_URL/api/demo" \
+                  -H 'Origin: https://inmersoxr.github.io' -H 'Access-Control-Request-Method: GET' \
+                  -H 'Access-Control-Request-Headers: authorization' -D /tmp/ctgc-worker-cors -o /dev/null
+                grep -iq '^access-control-allow-origin: https://inmersoxr.github.io' /tmp/ctgc-worker-cors
+              fi
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::Pages no publicó la revisión y el origen verificados."
+          exit 1
