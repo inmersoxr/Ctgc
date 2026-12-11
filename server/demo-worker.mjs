@@ -1,6 +1,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {apply,roles,seed} from '../src/world.mjs';
 import {addOrganizationSeed} from '../src/organization.mjs';
+import {addRestaurantCatalog} from '../src/restaurant-catalog.mjs';
 import {coreClient} from './entity-core.mjs';
 import {operationBatch} from './demo-projection.mjs';
 import {findParticipant,grantRequest,installParticipantAccess,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
@@ -71,6 +72,7 @@ export class ClubDemo extends DurableObject {
     if (!saved) return seed();
     const world=JSON.parse(saved.payload);
     addOrganizationSeed(world.entities);
+    addRestaurantCatalog(world.entities);
     return world;
   }
 

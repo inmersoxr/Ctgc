@@ -72,7 +72,7 @@ try {
   }
   assert.ok(running,'La interfaz compilada está disponible.');
   browser=await chromium.launch({executablePath:process.env.CHROMIUM??'/usr/bin/chromium',
-    headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader']});
+    headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader','--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
   const page = await (await browser.newContext(devices['Pixel 7'])).newPage();
   const kitchen = await (await browser.newContext({viewport:{width:1440,height:920}})).newPage();
   async function login(tab,url) {
@@ -88,7 +88,21 @@ try {
   await kitchen.getByRole('button',{name:'Aplicaciones',exact:true}).click();
   await kitchen.getByRole('button',{name:'Gastronomía',exact:true}).click();
   await kitchen.getByRole('button',{name:'Chef / KDS',exact:true}).click();
-  await page.getByRole('button',{name:'Agregar al pedido',exact:true}).click();
+  await page.getByLabel('Qué te apetece').selectOption('Entradas');
+  await page.getByLabel('Vegetariano').check();
+  await page.getByRole('button',{name:'Ver sugerencia · Empanadas de queso',exact:true}).waitFor();
+  await page.getByLabel('Categoría de la carta').selectOption('Entradas');
+  await page.getByRole('button',{name:'Carta visual',exact:true}).click();
+  const story=page.getByRole('dialog',{name:'Carta visual'});
+  await story.getByRole('heading',{name:'Empanadas de queso',exact:true}).waitFor();
+  await story.getByRole('button',{name:'Ver sobre la mesa',exact:true}).click();
+  const previewDish=page.getByRole('dialog',{name:'Empanadas de queso',exact:true});
+  await previewDish.getByRole('button',{name:'Ver con mi cámara',exact:true}).click();
+  await previewDish.getByRole('button',{name:'Cerrar cámara',exact:true}).waitFor();
+  await previewDish.getByRole('button',{name:'Cerrar vista previa',exact:true}).click();
+  await page.getByLabel('Categoría de la carta').selectOption('');
+  await page.locator('.menu article').filter({has:page.getByRole('heading',{name:'Lomo del Hoyo 19',exact:true})})
+    .getByRole('button',{name:'Agregar al pedido',exact:true}).click();
   await page.getByRole('button',{name:'Enviar a cocina',exact:true}).click();
   await kitchen.getByRole('button',{name:'Iniciar',exact:true}).click();
   await kitchen.getByRole('button',{name:'Marcar listo',exact:true}).click();

@@ -76,7 +76,7 @@ export function tableWorld(world,session) {
     {id:site.id,type:'site',name:site.name},
     ...menu.map(dish=>({
       id:dish.id,type:'dish',name:dish.name,site:dish.site,station:dish.station,price:dish.price,
-      recipe:dish.recipe,paused:dish.paused,available:dishAvailable(world,dish)
+      recipe:dish.recipe,description:dish.description,category:dish.category,image:dish.image,vegetarian:dish.vegetarian,paused:dish.paused,available:dishAvailable(world,dish)
     })),
     ...[...stocks].map(id=>({id,type:'stock',name:world.entities[id].name})),
     ...orders,

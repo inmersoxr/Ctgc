@@ -41,7 +41,7 @@ export function memberWorld(world,memberId) {
     }
     if(type==='family'&&entity.member===memberId)put(entity);
     if(type==='dish'&&publicSite(world.entities[entity.site])){
-      put({id,type,name,site:entity.site,station:entity.station,price:entity.price,recipe:entity.recipe,
+      put({id,type,name,site:entity.site,station:entity.station,price:entity.price,recipe:entity.recipe,description:entity.description,category:entity.category,image:entity.image,vegetarian:entity.vegetarian,
         paused:entity.paused,available:dishAvailable(world,entity)});
     }
     if(type==='table'&&publicSite(world.entities[entity.site]))put({id,type,name,site:entity.site,capacity:entity.capacity});

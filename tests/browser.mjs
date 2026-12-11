@@ -21,6 +21,8 @@ try{
     await menu.getByRole('button',{name:role==='member'?'Mi Club':roles[role],exact:true}).click();
   };
   const click=(p,name)=>p.getByRole('button',{name,exact:true}).click();
+  const addMain=p=>p.locator('.menu article').filter({has:p.getByRole('heading',{name:'Lomo del Hoyo 19',exact:true})})
+    .getByRole('button',{name:'Agregar al pedido',exact:true}).click();
   await page.goto(url);
   await page.locator('[data-pin="golf"]').waitFor();
   await page.locator('[data-pin="tenis"]').click();
@@ -49,7 +51,7 @@ try{
   await mirror.getByText('Confirmada',{exact:true}).last().waitFor();
   await choose(page,'member');
   await page.locator('.tabs').getByRole('button',{name:'Gastronomía',exact:true}).click();
-  await click(page,'Agregar al pedido');
+  await addMain(page);
   await click(page,'Enviar a cocina');
   await choose(page,'kitchen');
   await click(page,'Activar sonido');
@@ -186,7 +188,7 @@ try{
   await meal.getByRole('button',{name:'Reservar mesa'}).click();
   await click(page,'Abrir mi carta');
   await page.getByText('Hoyo 19 · Mesa 04',{exact:true}).waitFor();
-  await click(page,'Agregar al pedido');
+  await addMain(page);
   await click(page,'Enviar a cocina');
   await page.getByText('Programado',{exact:true}).waitFor();
   await choose(page,'waiter');
@@ -199,7 +201,7 @@ try{
   await diner.getByRole('button',{name:'Ver sobre la mesa',exact:true}).first().click();
   await diner.getByRole('dialog',{name:'Lomo del Hoyo 19'}).waitFor();
   await click(diner,'Cerrar vista de plato');
-  await click(diner,'Agregar al pedido');
+  await addMain(diner);
   await click(diner,'Enviar a cocina');
   await diner.getByText('En cocina',{exact:true}).waitFor();
   const dinerReload=await context.newPage();

@@ -1,4 +1,4 @@
-import React,{createContext,useContext,useEffect,useState,lazy,Suspense} from 'react';
+import React,{createContext,useContext,useEffect,useRef,useState,lazy,Suspense} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
 import {blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
@@ -7,6 +7,7 @@ import {assignParticipant,clearDemoKey,connected,guestTableId,hasDemoKey,inviteP
 import AppMenu from './AppMenu.jsx';
 import {familyFor} from './applications.mjs';
 import {participantRoles} from './participant-roles.mjs';
+import {menuCategories,menuRecommendation} from './restaurant-catalog.mjs';
 import {QRCodeSVG} from 'qrcode.react';
 import EntityDetails,{RelationshipList} from './EntityDetails.jsx';
 import {canInspect} from './entityGraph.mjs';
@@ -221,6 +222,8 @@ function FamilyAgenda({w,run,onDining}) {
 function Food({w,role,run,tableContext=null,tableSession=null,dining=null}) {
   const memberId=useContext(MemberContext);
   const [previewDish,setPreviewDish]=useState(null);
+  const [story,setStory]=useState(false), [category,setCategory]=useState('');
+  const [vegetarian,setVegetarian]=useState(false), [want,setWant]=useState('Fuertes');
   const restaurants=list(w,'site').filter(site=>site.category==='Gastronomía');
   const [site,setSite]=useState(tableContext?.site||dining?.site||restaurants[0]?.id||''),[cart,setCart]=useState({}),[note,setNote]=useState(''),[sound,setSound]=useState(false),[station,setStation]=useState('');
   const orders=list(w,'order').filter(e=>e.site===site&&(role!=='member'||(tableContext?e.table===tableContext.id&&e.tableSession===tableSession:e.member===memberId)));
@@ -239,12 +242,28 @@ function Food({w,role,run,tableContext=null,tableSession=null,dining=null}) {
     setPreviewDish(d);
     if(role==='member')await run('previewDish',{id:d.id},{quiet:true});
   };
-  const recommended=dishes.find(d=>dishAvailable(w,d));
-  return <><div className="toolbar">{tableContext?<><strong>{w.entities[site]?.name} · {tableContext.name}</strong><span className="tag">Mesa identificada por QR</span></>:dining?<strong>{w.entities[site]?.name} · {w.entities[dining.table]?.name}</strong>:<label>Establecimiento <select value={site} onChange={e=>{setSite(e.target.value);setCart({});setStation('');}}>{restaurants.map(restaurant=><option key={restaurant.id} value={restaurant.id}>{restaurant.name}</option>)}</select></label>}{role==='kitchen'&&<><label>Estación <select value={station} onChange={e=>setStation(e.target.value)}><option value="">Todas</option>{[...new Set(dishes.map(d=>d.station))].map(x=><option key={x}>{x}</option>)}</select></label><button className="outline" onClick={()=>{if(!sound){audio.context??=new AudioContext();audio.context.resume();}setSound(!sound);}}>{sound?'Silenciar alertas':'Activar sonido'}</button></>}</div>
-    {role==='member'&&recommended&&<div className="guide"><Utensils size={17}/><span><b>Sugerencia de la casa</b> · {recommended.name}</span><button className="outline" onClick={()=>choosePreview(recommended)}>Ver sugerencia</button></div>}
+  const shown=category?dishes.filter(dish=>dish.category===category):dishes;
+  const recommended=menuRecommendation(dishes,dish=>dishAvailable(w,dish),want,vegetarian);
+  const addDish=dish=>setCart(previous=>({...previous,[dish.id]:(previous[dish.id]||0)+1}));
+  return <><div className="toolbar">{tableContext?<><strong>{w.entities[site]?.name} · {tableContext.name}</strong><span className="tag">Mesa identificada por QR</span></>:dining?<strong>{w.entities[site]?.name} · {w.entities[dining.table]?.name}</strong>:<label>Establecimiento <select value={site} onChange={e=>{setSite(e.target.value);setCart({});setStation('');setCategory('');}}>{restaurants.map(restaurant=><option key={restaurant.id} value={restaurant.id}>{restaurant.name}</option>)}</select></label>}{role==='kitchen'&&<><label>Estación <select value={station} onChange={e=>setStation(e.target.value)}><option value="">Todas</option>{[...new Set(dishes.map(d=>d.station))].map(x=><option key={x}>{x}</option>)}</select></label><button className="outline" onClick={()=>{if(!sound){audio.context??=new AudioContext();audio.context.resume();}setSound(!sound);}}>{sound?'Silenciar alertas':'Activar sonido'}</button></>}</div>
+    {role==='member'&&<Card title="Asistente de carta" icon={Utensils}>
+      <div className="menu-controls">
+        <label className="field">Qué te apetece<select value={want} onChange={event=>setWant(event.target.value)}>
+          {menuCategories.map(name=><option key={name}>{name}</option>)}
+        </select></label>
+        <label><input type="checkbox" checked={vegetarian} onChange={event=>setVegetarian(event.target.checked)}/> Vegetariano</label>
+        {recommended?<button className="outline" onClick={()=>choosePreview(recommended)}>Ver sugerencia · {recommended.name}</button>
+          :<span>No hay una opción disponible para esas preferencias.</span>}
+      </div>
+    </Card>}
     {(role==='member'||role==='waiter'||role==='food')&&<div className="work-grid">
-      <Card title={role==='food'?'Carta y recetas':'Carta digital'} icon={Utensils}><div className="menu">{dishes.map(d=><article key={d.id}><div className="dish-art"><img src={import.meta.env.BASE_URL+'media/'+(d.id==='steak'?'steak':'fruit')+'.webp'} alt={d.name+' · imagen referencial'}/></div><small>{d.station} · Imagen referencial</small><h3>{d.name}</h3><p>{Object.keys(d.recipe).map(id=>w.entities[id].name).join(' · ')}</p><strong>{money(d.price)}</strong>
-      {role==='food'?<><small>{d.views||0} vistas · {list(w,'order').flatMap(o=>o.lines).filter(l=>l.dish===d.id).reduce((n,l)=>n+l.qty,0)} porciones pedidas</small><button className="outline" onClick={()=>run('pauseDish',{id:d.id})}>{d.paused?'Reactivar plato':'Pausar plato'}</button><Form label="Guardar precio"  onSubmit={data=>run('menu',{...data,id:d.id})}><Field name="price" label="Precio en centavos" type="number" min={1} defaultValue={d.price}/></Form></>:<><button className="link" onClick={()=>choosePreview(d)}>Ver sobre la mesa</button><button className="outline" disabled={!dishAvailable(w,d)} onClick={()=>setCart({...cart,[d.id]:(cart[d.id]||0)+1})}>{dishAvailable(w,d)?'Agregar al pedido':d.paused?'En pausa':'Agotado'}</button></>}</article>)}</div></Card>
+      <Card title={role==='food'?'Carta y recetas':'Carta digital'} icon={Utensils}
+        action={role==='member'&&shown.length>0&&<button className="outline" onClick={()=>setStory(true)}>Carta visual</button>}>
+        <label className="field menu-category">Categoría de la carta<select value={category} onChange={event=>setCategory(event.target.value)}>
+          <option value="">Todas</option>{menuCategories.map(name=><option key={name}>{name}</option>)}
+        </select></label>
+        <div className="menu">{shown.map(d=><article key={d.id}><div className="dish-art"><img loading="lazy" src={dishImage(d)} alt={d.name+' · imagen referencial'}/></div><small>{d.category??d.station} · Imagen referencial</small><h3>{d.name}</h3>{d.description&&<p>{d.description}</p>}<p>{Object.keys(d.recipe).map(id=>w.entities[id].name).join(' · ')}</p><strong>{money(d.price)}</strong>
+      {role==='food'?<><small>{d.views||0} vistas · {list(w,'order').flatMap(o=>o.lines).filter(l=>l.dish===d.id).reduce((n,l)=>n+l.qty,0)} porciones pedidas</small><button className="outline" onClick={()=>run('pauseDish',{id:d.id})}>{d.paused?'Reactivar plato':'Pausar plato'}</button><Form label="Guardar precio"  onSubmit={data=>run('menu',{...data,id:d.id})}><Field name="price" label="Precio en centavos" type="number" min={1} defaultValue={d.price}/></Form></>:<><button className="link" onClick={()=>choosePreview(d)}>Ver sobre la mesa</button><button className="outline" disabled={!dishAvailable(w,d)} onClick={()=>addDish(d)}>{dishAvailable(w,d)?'Agregar al pedido':d.paused?'En pausa':'Agotado'}</button></>}</article>)}</div>{shown.length===0&&<p className="empty">No hay platos en esta categoría.</p>}</Card>
       {role==='food'?<Records w={w} type="stock" title="Inventario de cocina"/>:<Card title={role==='waiter'?'Comanda y mesas':'Mi pedido'} icon={ClipboardList}>
         <div className="cart">{Object.entries(cart).map(([id,n])=><div className="row" key={id}><b className="row-main">{n} × {w.entities[id].name}</b><button className="link" onClick={()=>setCart(Object.fromEntries(Object.entries({...cart,[id]:n-1}).filter(([,q])=>q>0)))}>Quitar</button></div>)}</div>
         <Form label="Enviar a cocina" onSubmit={d=>run('order',{table:d.table,member:d.member,dining:dining?.id,lines:Object.entries(cart).map(([id,qty])=>({id,qty,note}))}).then(ok=>{if(ok){setCart({});setNote('');}})}>
@@ -267,7 +286,9 @@ function Food({w,role,run,tableContext=null,tableSession=null,dining=null}) {
       {role==='pos'&&!o.event&&o.state==='Entregado'&&<Settlement order={o} run={run}/>}
       </article>)}</div>
       {!orders.length&&<p className="empty">Aún no hay pedidos en este establecimiento.</p>}
-    </Card>{previewDish&&<DishPreview dish={previewDish} close={()=>setPreviewDish(null)}/>}{role==='waiter'&&<Records w={w} type="service" title="Solicitudes de atención" filter={e=>e.site===site} actions={e=>e.state==='Pendiente'&&<button className="outline" onClick={()=>run('serve',{id:e.id})}>Marcar atendida</button>}/>}{role==='pos'&&<Records w={w} type="receipt" title="Recibos simulados" filter={e=>w.entities[e.order]?.site===site}/>}{role==='food'&&<><Records w={w} type="event" title="Catering por preparar" filter={e=>w.entities[e.dish]?.site===site} actions={e=>!list(w,'order').some(o=>o.event===e.id)&&<button className="outline" onClick={()=>run('catering',{id:e.id})}>Enviar catering a cocina</button>}/><Records w={w} type="review" title="Reseñas de este local" filter={e=>e.site===site}/><DepartmentTasks w={w} run={run} department="Gastronomía"/></>}
+    </Card>{story&&<MenuStory dishes={shown} available={dish=>dishAvailable(w,dish)} close={()=>setStory(false)}
+      onPreview={dish=>{setStory(false);choosePreview(dish);}} add={dish=>{addDish(dish);setStory(false);}}/>}
+    {previewDish&&<DishPreview dish={previewDish} close={()=>setPreviewDish(null)}/>}{role==='waiter'&&<Records w={w} type="service" title="Solicitudes de atención" filter={e=>e.site===site} actions={e=>e.state==='Pendiente'&&<button className="outline" onClick={()=>run('serve',{id:e.id})}>Marcar atendida</button>}/>}{role==='pos'&&<Records w={w} type="receipt" title="Recibos simulados" filter={e=>w.entities[e.order]?.site===site}/>}{role==='food'&&<><Records w={w} type="event" title="Catering por preparar" filter={e=>w.entities[e.dish]?.site===site} actions={e=>!list(w,'order').some(o=>o.event===e.id)&&<button className="outline" onClick={()=>run('catering',{id:e.id})}>Enviar catering a cocina</button>}/><Records w={w} type="review" title="Reseñas de este local" filter={e=>e.site===site}/><DepartmentTasks w={w} run={run} department="Gastronomía"/></>}
   </>;
 }
 function Settlement({order,run}) {
@@ -283,12 +304,68 @@ function Settlement({order,run}) {
     </>}
   </Form>;
 }
+function dishImage(dish) {
+  return import.meta.env.BASE_URL+'media/'+(dish.image??(dish.id==='steak'?'steak.webp':'fruit.webp'));
+}
+function MenuStory({dishes,available,close,onPreview,add}) {
+  return <div className="overlay" onClick={close}><section className="card dialog menu-story" role="dialog"
+    aria-modal="true" aria-label="Carta visual" onClick={event=>event.stopPropagation()}>
+    <header className="card-head"><h2>Carta visual</h2><button className="icon" aria-label="Cerrar carta visual" onClick={close}><X size={18}/></button></header>
+    <div className="menu-reel" tabIndex={0} aria-label="Platos de la carta">
+      {dishes.map(dish=><article key={dish.id}>
+        <img loading="lazy" src={dishImage(dish)} alt={dish.name+' · imagen referencial'}/>
+        <div><h3>{dish.name}</h3><p>{dish.description}</p><b>{money(dish.price)}</b></div>
+        <div className="menu-controls">
+          <button className="outline" onClick={()=>onPreview(dish)}>Ver sobre la mesa</button>
+          <button className="primary" disabled={!available(dish)} onClick={()=>add(dish)}>{available(dish)?'Agregar al pedido':'No disponible'}</button>
+        </div>
+      </article>)}
+    </div>
+  </section></div>;
+}
 function DishPreview({dish,close}) {
-  return <div className="overlay" onClick={close}><section className="card dialog" role="dialog" aria-modal="true"
-    aria-label={dish.name} onClick={e=>e.stopPropagation()}>
-    <header className="card-head"><h2>{dish.name}</h2><button className="icon" aria-label="Cerrar vista de plato" onClick={close}><X size={18}/></button></header>
-    <div className="dish-table"><img src={import.meta.env.BASE_URL+'media/'+(dish.id==='steak'?'steak':'fruit')+'.webp'} alt={dish.name}/></div>
-    <p className="empty">Vista ilustrativa sobre la mesa · {money(dish.price)}</p>
+  const video=useRef(null), stream=useRef(null), open=useRef(true);
+  const [camera,setCamera]=useState(false), [loading,setLoading]=useState(false), [error,setError]=useState('');
+  const [position,setPosition]=useState({x:50,y:55});
+  useEffect(()=>{
+    open.current=true;
+    return ()=>{open.current=false;stream.current?.getTracks().forEach(track=>track.stop());};
+  },[]);
+  useEffect(()=>{
+    if(camera&&video.current)video.current.srcObject=stream.current;
+  },[camera]);
+  async function toggleCamera(){
+    if(camera){
+      stream.current?.getTracks().forEach(track=>track.stop());
+      stream.current=null;
+      setCamera(false);
+      return;
+    }
+    setError('');
+    if(!navigator.mediaDevices?.getUserMedia){setError('La cámara no está disponible en este navegador.');return;}
+    setLoading(true);
+    try{
+      const next=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+      if(!open.current){next.getTracks().forEach(track=>track.stop());return;}
+      stream.current=next;
+      setCamera(true);
+    }catch{
+      if(open.current)setError('No se pudo abrir la cámara. Puedes seguir usando la vista ilustrativa.');
+    }finally{
+      if(open.current)setLoading(false);
+    }
+  }
+  return <div className="overlay" onClick={close}><section className="card dialog" role="dialog" aria-modal="true" aria-label={dish.name} onClick={event=>event.stopPropagation()}>
+    <header className="card-head"><h2>{dish.name}</h2><button className="icon" aria-label="Cerrar vista previa" onClick={close}><X size={18}/></button></header>
+    {camera?<div className="dish-camera" onPointerUp={event=>{
+      const bounds=event.currentTarget.getBoundingClientRect();
+      const clamp=value=>Math.max(22,Math.min(78,value));
+      setPosition({x:clamp((event.clientX-bounds.left)*100/bounds.width),y:clamp((event.clientY-bounds.top)*100/bounds.height)});
+    }}><video ref={video} autoPlay muted playsInline/><img src={dishImage(dish)} alt={dish.name}
+      style={{left:position.x+'%',top:position.y+'%'}}/></div>:<div className="dish-table"><img src={dishImage(dish)} alt={dish.name}/></div>}
+    <div className="menu-controls"><button className="outline" onClick={toggleCamera} disabled={loading}>{camera?'Cerrar cámara':'Ver con mi cámara'}</button>
+    <span>{camera?'Toca para ubicar el plato en la imagen.':'Vista ilustrativa del plato.'} · {money(dish.price)}</span></div>
+    {error&&<p role="status" className="empty">{error}</p>}
   </section></div>;
 }
 function Records({w,type,title,actions,filter=()=>true,extra}) {

@@ -1,4 +1,5 @@
 import {addOrganizationSeed} from './organization.mjs';
+import {addRestaurantCatalog} from './restaurant-catalog.mjs';
 import { apply, seed, scenarioParticipants } from './world.mjs';
 
 const database = new Promise((resolve,reject)=>{
@@ -23,6 +24,7 @@ async function transact(mode, update) {
           value.entities.m1.familyId='family-ortega';
         }
         addOrganizationSeed(value.entities);
+        addRestaurantCatalog(value.entities);
         if(update){
           value=update(value);
           store.put(value,'current');

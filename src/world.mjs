@@ -1,4 +1,5 @@
 import {addOrganizationSeed,entityWithinOrganization} from './organization.mjs';
+import {addRestaurantCatalog} from './restaurant-catalog.mjs';
 import sites from './sites.json' with { type: 'json' };
 
 export const roles = {
@@ -60,6 +61,7 @@ export function seed() {
   ];
   const entities=Object.fromEntries(initial.map(e=>[e.id,e]));
   addOrganizationSeed(entities);
+  addRestaurantCatalog(entities);
   return {revision:0,entities,events:[
     {id:'seed-turn',subject:'e1',name:'Turno de Operaciones programado',action:'staff',role:'hr',at:'2026-12-10T14:00:00Z',revision:0},
     {id:'seed-court',subject:'r0',name:'Práctica de academia · Racquet',action:'reserve',role:'sports',at:'2026-12-10T13:30:00Z',revision:0}
