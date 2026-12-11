@@ -202,7 +202,9 @@ try {
     start:'2027-07-13T18:00:00Z',duration:60,guests:4};
   assert.equal((await scopedAction(trainer,'sports','schedule',{...classInput,staff:'e1'})).status,403);
   assert.equal((await scopedAction(trainer,'sports','schedule',{...classInput,site:'golf'})).status,403);
-  assert.equal((await scopedAction(trainer,'sports','schedule',classInput)).status,200);
+  const scheduled=await scopedAction(trainer,'sports','schedule',classInput);
+  assert.equal(scheduled.status,200);
+  const lesson=(await scheduled.json()).world.events[0].subject;
 
   const reservation = world.events[0].subject;
   const observed = await action('security','observe',{camera:'cam-tenis',kind:'Conteo anónimo',value:16});
@@ -291,6 +293,48 @@ try {
   const consolidated=(await (await request('/api/demo',{headers})).json()).world;
   assert.equal(consolidated.entities[expense.id].closed,undefined);
   assert.ok(Object.values(consolidated.entities).filter(entity=>entity.type==='entry'&&entity.source===orderId).every(entry=>entry.closed));
+  async function memberAccess(id) {
+    const issue=await request('/api/demo/participants/invite',{method:'POST',headers,
+      body:JSON.stringify({unit:'ctgc',role:'member',member:id})});
+    assert.equal(issue.status,201);
+    const {key}=await issue.json();
+    const joined=await accept(key);
+    assert.equal(joined.status,200);
+    return joined.json();
+  }
+  const ortega=await memberAccess('m1');
+  const salazar=await memberAccess('m-juan');
+  const family=await scopedAction(ortega,'member','reserve',{
+    site:'tenis',start:'2027-07-16T10:00:00-05:00',duration:60,participant:'m2'
+  });
+  assert.equal(family.status,200);
+  const familyWorld=(await family.json()).world;
+  assert.equal(familyWorld.entities[familyWorld.events[0].subject].member,'m2');
+  assert.equal(familyWorld.entities['m-juan'].balance,undefined);
+  assert.equal(familyWorld.entities['cam-tenis'],undefined);
+  const enrollment=await scopedAction(ortega,'member','enroll',{id:lesson,participant:'m2'});
+  assert.equal(enrollment.status,200);
+  const attendance=(await enrollment.json()).world.events[0].subject;
+  assert.equal((await scopedAction(trainer,'sports','attend',{id:attendance,status:'Asistió'})).status,200);
+  const updatedAgenda=(await (await scopedRequest(ortega)).json()).world;
+  assert.equal(updatedAgenda.entities[attendance].attendance,'Asistió');
+
+  const golf=await scopedAction(ortega,'member','tee',{start:'2027-07-16T11:00:00-05:00',invited:['m-juan','m-pedro']});
+  assert.equal(golf.status,200);
+  const own=(await (await scopedRequest(salazar)).json()).world;
+  const invite=Object.values(own.entities).find(entity=>entity.type==='teeInvite');
+  assert.equal(invite.member,'m-juan');
+  assert.equal(Object.values(own.entities).filter(entity=>entity.type==='teeInvite').length,1);
+  assert.equal(Object.values(own.entities).find(entity=>entity.type==='reservation'&&entity.member==='m2'),undefined);
+  assert.equal((await scopedAction(salazar,'member','teeReply',{id:invite.id,state:'Aceptada'})).status,200);
+  const memberOnly=await scopedAction(salazar,'pos','pay',{id:orderId,method:'Efectivo'});
+  assert.equal(memberOnly.status,403);
+  const memberPage=await (await browser.newContext()).newPage();
+  await memberPage.goto(frontend);
+  await memberPage.getByLabel('Código de la demostración').fill(salazar.key);
+  await memberPage.getByRole('button',{name:'Entrar',exact:true}).click();
+  await memberPage.getByRole('heading',{name:'Juan Salazar',exact:true}).waitFor();
+  assert.equal(await memberPage.getByLabel('Perfil de socio de demostración').count(),0);
   let pending = -1;
   if(testRetry){
     assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');

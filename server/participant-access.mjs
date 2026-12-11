@@ -2,16 +2,21 @@ import {participantRoles} from '../src/participant-roles.mjs';
 import {isSport,list} from '../src/world.mjs';
 import {containsOrganization,entityWithinOrganization} from '../src/organization.mjs';
 import {fingerprint} from './table-access.mjs';
+import {memberCanAct,memberWorld} from './member-access.mjs';
 
 const day = 86400000;
-const selectGrants = `SELECT g.id,g.person,p.name,g.role,g.unit,g.issuer,g.expires,g.accepted,g.revoked
-  FROM participant_grants g JOIN participant_people p ON g.person=p.id`;
+const selectGrants = `SELECT g.id,g.person,p.name,g.role,g.unit,g.issuer,g.expires,g.accepted,g.revoked,m.member
+  FROM participant_grants g JOIN participant_people p ON g.person=p.id LEFT JOIN participant_members m ON m.person=p.id`;
 const json = (value,status=200)=>Response.json(value,{status});
 const denied = ()=>json({error:'Esta identidad no tiene autorización para esta unidad.'},403);
 const invalid = ()=>json({error:'La invitación no está disponible o ya fue utilizada.'},401);
 
 export function installParticipantAccess(sql) {
   sql.exec(`CREATE TABLE IF NOT EXISTS participant_people (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS participant_members (
+    person TEXT PRIMARY KEY REFERENCES participant_people(id),
+    member TEXT UNIQUE NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS participant_grants (
     id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES participant_people(id), role TEXT NOT NULL, unit TEXT NOT NULL, issuer TEXT,
     invite TEXT UNIQUE, expires INTEGER NOT NULL, accepted INTEGER, revoked INTEGER,
@@ -53,10 +58,11 @@ export function participantIdentity(sql,world,actor) {
   const contexts=sql.exec(selectGrants+' WHERE g.person=? AND g.accepted IS NOT NULL ORDER BY p.name,g.unit,g.role',actor.person).toArray()
     .filter(grant=>active(sql,grant))
     .map(({id,role,unit})=>({id,role,unit,name:world.entities[unit]?.name??unit}));
-  return {id:actor.person,name:actor.name,role:actor.role,unit:actor.unit,grant:actor.id,contexts};
+  return {id:actor.person,name:actor.name,role:actor.role,unit:actor.unit,grant:actor.id,member:actor.role==='member'?actor.member:undefined,contexts};
 }
 
 function canGrant(world,presenter,actor,unit,role) {
+  if (role==='member') return presenter&&unit==='ctgc';
   if (!participantRoles.includes(role) || world.entities[unit]?.type!=='organization') return false;
   const sites=list(world,'site').filter(site=>containsOrganization(world.entities,site.unit,unit));
   if (role==='sports'&&!sites.some(isSport)) return false;
@@ -87,6 +93,11 @@ function recordGrant(sql,world,id,event,actor,now) {
     {source:grantRef(id),target:personRef(grant.person),type:'held_by'},
     {source:grantRef(id),target:orgRef(grant.unit),type:'scoped_to'}
   ];
+  if(grant.member&&world.entities[grant.member]){
+    const memberRef={namespace:'ctgc:member',key:grant.member};
+    entities.push({...memberRef,type:'Member',attributes:{name:world.entities[grant.member].name}});
+    relations.push({source:personRef(grant.person),target:memberRef,type:'represents'});
+  }
   if(parent){
     entities.push(grantEntity(parent));
     relations.push({source:grantRef(id),target:grantRef(parent.id),type:'delegated_by'});
@@ -146,6 +157,7 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
     return storage.transactionSync(()=>{
       if (!presenter&&!participantActive(sql,actor)) return denied();
       const candidates=sql.exec(selectGrants+' WHERE g.person=? AND g.accepted IS NOT NULL',person).toArray();
+      if (role==='member'&&!candidates.some(grant=>grant.member&&world.entities[grant.member]?.type==='member')) return denied();
       if (!candidates.some(grant=>active(sql,grant)&&(presenter||grant.issuer===actor.id))) return denied();
       if (candidates.some(grant=>grant.unit===unit&&grant.role===role&&active(sql,grant))) {
         return json({error:'El participante ya tiene ese acceso.'},409);
@@ -170,16 +182,27 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
       return json({revoked:true});
     });
   }
-  const name = typeof data?.name==='string' ? data.name.trim() : '';
-  const {unit,role}=data??{};
+  const {unit,role,member}=data??{};
+  const memberRecord=role==='member'&&typeof member==='string' ? world.entities[member] : null;
+  if (role==='member'&&(memberRecord?.type!=='member'||memberRecord.state!=='Activa')) return denied();
+  const name = memberRecord?.name??(typeof data?.name==='string' ? data.name.trim() : '');
   if (!name || name.length>100 || typeof unit!=='string'||typeof role!=='string') return json({error:'Ingresa un nombre, perfil y unidad válidos.'},400);
   if (!canGrant(world,presenter,actor,unit,role)) return denied();
   const key = 'invite-'+crypto.randomUUID()+crypto.randomUUID();
   const digest = await fingerprint(key);
   return storage.transactionSync(()=>{
     if (!presenter && !participantActive(sql,actor)) return denied();
-    const id=crypto.randomUUID(), person=crypto.randomUUID(), now=Date.now(), expires=now+day;
-    sql.exec('INSERT INTO participant_people VALUES (?,?)',person,name);
+    const id=crypto.randomUUID(),now=Date.now(),expires=now+day;
+    const existing=memberRecord?sql.exec('SELECT person FROM participant_members WHERE member=?',member).toArray()[0]:null;
+    if (existing) {
+      const assignments=sql.exec(selectGrants+" WHERE g.person=? AND g.role='member'",existing.person).toArray();
+      if (assignments.some(grant=>active(sql,grant)&&(grant.accepted||grant.expires>now))) return json({error:'El socio ya tiene una invitación o acceso activo.'},409);
+    }
+    const person=existing?.person??crypto.randomUUID();
+    if (!existing) {
+      sql.exec('INSERT INTO participant_people VALUES (?,?)',person,name);
+      if (memberRecord) sql.exec('INSERT INTO participant_members VALUES (?,?)',person,member);
+    }
     sql.exec('INSERT INTO participant_grants(id,person,role,unit,issuer,invite,expires) VALUES (?,?,?,?,?,?,?)',
       id,person,role,unit,actor?.id??null,digest,expires);
     recordGrant(sql,world,id,'invited',actor,now);
@@ -193,7 +216,7 @@ const operationalTypes = {
   waiter:['organization','site','dish','table','order','service','dining'],
   kitchen:['organization','site','dish','table','order'],
   pos:['organization','site','dish','table','order','receipt'],
-  sports:['organization','site','reservation','session','task','staff'],
+  sports:['organization','site','reservation','session','task','staff','enrollment'],
   hr:['organization','site','staff','task','entry'],
   finance:['organization','site','entry','close','receipt','order','budget','event','task'],
   cleaning:['organization','site','task','staff'],
@@ -202,6 +225,7 @@ const operationalTypes = {
 };
 
 export function participantWorld(world,actor) {
+  if (actor.role==='member')return memberWorld(world,actor.member);
   const types = operationalTypes[actor.role];
   const department={hr:'Recursos humanos',finance:'Contabilidad',cleaning:'Limpieza',
     maintenance:'Mantenimiento',security:'Seguridad'}[actor.role];
@@ -211,9 +235,11 @@ export function participantWorld(world,actor) {
     (actor.role!=='hr'||entity.type!=='entry'||Boolean(entity.staff)));
   const ingredients = new Set(visible.filter(e=>e.type==='dish').flatMap(e=>Object.keys(e.recipe)));
   for (const stock of list(world,'stock')) if (ingredients.has(stock.id)) visible.push(stock);
+  const enrolled = new Set(visible.filter(entity=>entity.type==='enrollment').map(entity=>entity.member));
+  for (const person of list(world,'member')) if(enrolled.has(person.id))visible.push({id:person.id,type:'member',name:person.name});
   const entities = Object.fromEntries(visible.map(entity=>{
     const {tableSession,member,...safe}=entity;
-    if (actor.role==='pos'&&member) safe.member=member;
+    if ((actor.role==='pos'||safe.type==='enrollment')&&member) safe.member=member;
     if (actor.role==='sports'&&safe.type==='session') {
       safe.enrolledCount=list(world,'enrollment').filter(enrollment=>enrollment.session===safe.id).length;
     }
@@ -227,7 +253,7 @@ const actionTypes = {
   waiter:{table:'table',checkInDining:'dining',modify:'order',serve:'service',deliver:'order'},
   kitchen:{releaseOrder:'order',prepare:'order',ready:'order'},
   pos:{pay:'order'},
-  sports:{cancel:'reservation',reschedule:'reservation'},
+  sports:{cancel:'reservation',reschedule:'reservation',attend:'enrollment'},
   hr:{staff:'staff',payroll:'staff',advance:'task'},
   finance:{settle:'entry',advance:'task'},
   cleaning:{advance:'task'},
@@ -237,6 +263,7 @@ const actionTypes = {
 
 export function participantCanAct(world,actor,role,action,data) {
   if (role!==actor.role) return false;
+  if (role==='member') return memberCanAct(world,actor.member,role,action,data);
   const matches=(id,type)=>typeof id==='string' && world.entities[id]?.type===type && entityWithinOrganization(world.entities,world.entities[id],actor.unit);
   if (role==='manager') return ['budget','document'].includes(action) || (action==='newUnit'&&matches(data.parent,'organization'));
   if (role==='sports' && action==='reserve') return matches(data.site,'site');

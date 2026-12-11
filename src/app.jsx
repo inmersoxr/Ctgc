@@ -164,6 +164,14 @@ function SportsActivities({w,role,run}) {
       <Field name="duration" label="Duración" type="number" min={1} defaultValue={60}/>
       <Field name="guests" label="Cupos" type="number" min={1} defaultValue={4}/>
     </Form></Card>}
+    {role==='sports'&&<Card title="Asistencia deportiva" icon={Users}>
+      <Rows data={list(w,'enrollment')} render={enrollment=><>
+        <div className="row-main"><b>{w.entities[enrollment.member]?.name??enrollment.name}</b>
+          <small>{w.entities[enrollment.session]?.name} · {enrollment.attendance??'Asistencia pendiente'}</small></div>
+        {['Asistió','No asistió'].map(status=><button key={status} className="outline"
+          disabled={enrollment.attendance===status} onClick={()=>run('attend',{id:enrollment.id,status})}>{status}</button>)}
+      </>}/>
+    </Card>}
     <Records w={w} type="session" title="Clases y torneos" actions={e=><>
       <small>{dates.format(e.start)} · {w.entities[e.staff]?.name} · {e.enrolledCount??list(w,'enrollment').filter(a=>a.session===e.id).length}/{e.capacity} inscritos</small>
       {role==='member'&&<Form label="Inscribir participante" onSubmit={d=>run('enroll',{...d,id:e.id})}><Field name="participant" label="Participante" options={opts(participantsFor(w,memberId))}/></Form>}
@@ -186,7 +194,7 @@ function FamilyAgenda({w,run,onDining}) {
   return <div className="work-grid">
     <Card title="Agenda personal y familiar" icon={CalendarDays}>
       <Rows data={agenda} render={e=><>
-        <div className="row-main"><b>{e.name} · {w.entities[e.site]?.name}</b><small>{dates.format(e.start)} · {w.entities[e.member]?.name??w.entities.m1.name}{e.table?' · '+w.entities[e.table]?.name:''}</small></div>
+        <div className="row-main"><b>{e.name} · {w.entities[e.site]?.name}</b><small>{dates.format(e.start)} · {w.entities[e.member]?.name??w.entities.m1.name}{e.table?' · '+w.entities[e.table]?.name:''}{e.attendance?' · '+e.attendance:''}</small></div>
         <Tag>{e.state}</Tag>
         {['tee','dining'].includes(e.type)&&e.member===memberId&&['Confirmada','Afectada'].includes(e.state)&&<button className="outline" onClick={()=>run('cancelAgenda',{id:e.id})}>Cancelar reserva</button>}
         {e.type==='dining'&&e.member===memberId&&e.state==='Confirmada'&&<button className="primary" onClick={()=>run('checkInDining',{id:e.id})}>Confirmar llegada</button>}
@@ -367,11 +375,11 @@ function OrganizationChart({w,run,participant}) {
     </div>
     <Rows data={units} empty="Esta unidad todavía no tiene subunidades." render={e=><button className="plain entity-name" onClick={()=>setId(e.id)}><b>{e.name}</b> <ChevronRight size={13}/></button>}/>
     <Form label="Crear unidad" onSubmit={d=>run('newUnit',{...d,parent:byId.id})}><Field name="name" label="Nombre de la nueva unidad"/></Form>
-    {connected&&<ParticipantAccess key={byId.id} unit={byId} {...{participant}}/>}
+    {connected&&<ParticipantAccess key={byId.id} unit={byId} members={!participant&&byId.id==='ctgc'?list(w,'member').filter(member=>member.state==='Activa'):[]} {...{participant}}/>}
   </Card>;
 }
 
-function ParticipantAccess({unit,participant}) {
+function ParticipantAccess({unit,participant,members}) {
   const [grants,setGrants]=useState([]);
   const [invitation,setInvitation]=useState('');
   const [error,setError]=useState('');
@@ -411,6 +419,9 @@ function ParticipantAccess({unit,participant}) {
       <Field name="name" label="Nombre del participante"/>
       <Field name="role" label="Perfil autorizado" options={profiles}/>
     </Form>
+    {members.length>0&&<Form label="Crear invitación para Mi Club" onSubmit={data=>issue({...data,role:'member'})}>
+      <Field name="member" label="Socio para la invitación" options={opts(members)}/>
+    </Form>}
     {assignable.size>0&&<Form label="Asignar acceso adicional" onSubmit={assign}>
       <Field name="person" label="Identidad existente" options={[...assignable]}/>
       <Field name="role" label="Perfil adicional" options={profiles}/>
@@ -490,6 +501,7 @@ function App(){
     if(identity){
       setParticipant(identity);
       setRole(identity.role);
+      if(identity.member)setMemberId(identity.member);
     }
     if(guestTableId){
       setTableSession(sessionId);
@@ -644,7 +656,7 @@ function App(){
       {guide>=0&&<div className="guide"><Play size={17}/><span><b>{guide+1} / {tour.length}</b> {tour[guide][1]}</span><button className="outline" onClick={()=>step(guide+1<tour.length?guide+1:-1)}>{guide+1<tour.length?'Continuar':'Finalizar'}</button><button className="icon" aria-label="Cerrar presentación" onClick={()=>step(-1)}><X size={16}/></button></div>}
       {role==='ops'&&<><nav className="tabs">{[['recinto','Vista del recinto'],['tareas','Tareas e incidencias']].map(([id,label])=><button key={id} className={opsTab===id?'selected':''} onClick={()=>setOpsTab(id)}>{label}</button>)}</nav>{opsTab==='recinto'?<Global {...{w,role,select,selected,run}} go={changeRole}/>:<TaskBoard {...{w,role,run}}/>}</>}
       {role==='member'&&tableContext&&<Food key={tableContext.id} {...{w,role,run,tableContext,tableSession}}/>}
-      {role==='member'&&!tableContext&&<><div className="member-banner" style={{backgroundImage:'linear-gradient(90deg,#111a13e8,#111a1322),url('+import.meta.env.BASE_URL+'media/tennis.webp)'}}><div><small>CUENCA TENIS & GOLF CLUB</small><h2>{w.entities[memberId]?.name??'Socio'}</h2><p>Consulta tus reservas y servicios del club.</p></div><label className="field">Perfil del escenario<select aria-label="Perfil de socio de demostración" value={memberId} onChange={e=>{setMemberId(e.target.value);setMeal(null);setEntityStack([]);}}>{opts(list(w,'member')).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label></div><nav className="tabs">{[['agenda','Agenda'],['reservas','Reservas deportivas'],['social','Espacios sociales'],['carta','Gastronomía'],['familia','Carnet y familia'],['eventos','Eventos'],['3d','Recinto en 3D']].map(([id,label])=><button className={memberTab===id?'selected':''} key={id} onClick={()=>{setMeal(null);setMemberTab(id);}}>{label}</button>)}</nav>{memberTab==='agenda'&&<FamilyAgenda {...{w,run}} onDining={e=>{setMeal(e);setMemberTab('carta');}}/>}{memberTab==='reservas'&&<><Booking key={'sports-'+memberId} {...{w,run}} personal/><SportsActivities {...{w,role,run}}/></>}{memberTab==='social'&&<Booking key={'social-'+memberId} {...{w,run}} area="social" personal/>}{memberTab==='carta'&&<Food key={meal?.id||memberId} {...{w,role,run}} dining={meal}/>}{memberTab==='familia'&&<div className="work-grid"><Records w={w} type="member" title="Carnet digital" filter={e=>participantsFor(w,memberId).some(person=>person.id===e.id)}/><Invite {...{w,run}} personal/><Records w={w} type="agreement" title="Convenios"/></div>}{memberTab==='eventos'&&<><WeddingDesk {...{w,role,run}}/><Records w={w} type="event" title="Eventos del club"/></>}{memberTab==='3d'&&<Global {...{w,role,select,selected,run}} go={changeRole} spatialOnly/>}</>}
+      {role==='member'&&!tableContext&&<><div className="member-banner" style={{backgroundImage:'linear-gradient(90deg,#111a13e8,#111a1322),url('+import.meta.env.BASE_URL+'media/tennis.webp)'}}><div><small>CUENCA TENIS & GOLF CLUB</small><h2>{w.entities[memberId]?.name??'Socio'}</h2><p>Consulta tus reservas y servicios del club.</p></div>{!participant&&<label className="field">Perfil del escenario<select aria-label="Perfil de socio de demostración" value={memberId} onChange={e=>{setMemberId(e.target.value);setMeal(null);setEntityStack([]);}}>{opts(list(w,'member')).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>}</div><nav className="tabs">{[['agenda','Agenda'],['reservas','Reservas deportivas'],['social','Espacios sociales'],['carta','Gastronomía'],['familia','Carnet y familia'],['eventos','Eventos'],['3d','Recinto en 3D']].map(([id,label])=><button className={memberTab===id?'selected':''} key={id} onClick={()=>{setMeal(null);setMemberTab(id);}}>{label}</button>)}</nav>{memberTab==='agenda'&&<FamilyAgenda {...{w,run}} onDining={e=>{setMeal(e);setMemberTab('carta');}}/>}{memberTab==='reservas'&&<><Booking key={'sports-'+memberId} {...{w,run}} personal/><SportsActivities {...{w,role,run}}/></>}{memberTab==='social'&&<Booking key={'social-'+memberId} {...{w,run}} area="social" personal/>}{memberTab==='carta'&&<Food key={meal?.id||memberId} {...{w,role,run}} dining={meal}/>}{memberTab==='familia'&&<div className="work-grid"><Records w={w} type="member" title="Carnet digital" filter={e=>participantsFor(w,memberId).some(person=>person.id===e.id)}/><Invite {...{w,run}} personal/><Records w={w} type="agreement" title="Convenios"/></div>}{memberTab==='eventos'&&<><WeddingDesk {...{w,role,run}}/><Records w={w} type="event" title="Eventos del club"/></>}{memberTab==='3d'&&<Global {...{w,role,select,selected,run}} go={changeRole} spatialOnly/>}</>}
       {role==='sports'&&<><Booking key={participant?.grant??role} {...{w,run}}/><SportsActivities {...{w,role,run}}/><Records w={w} type="tee" title="Salidas de golf"/></>}
       {['food','waiter','kitchen','pos'].includes(role)&&<Food key={participant?.grant??role} {...{w,role,run}}/>}
       {role==='security'&&<Security key={participant?.grant??role} {...{w,run,selected,select,participant}} go={changeRole}/>}

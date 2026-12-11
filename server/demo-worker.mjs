@@ -99,6 +99,9 @@ export class ClubDemo extends DurableObject {
     const session = presenter ? null : await findTableAccess(this.sql,header);
     const participant = presenter || session ? null : await findParticipant(this.sql,header);
     if (!presenter && !session && !participant) return fail('Ingresa el código de acceso de la demostración.',401);
+    if (participant?.role==='member'&&this.snapshot().entities[participant.member]?.state!=='Activa') {
+      return fail('La membresía no tiene acceso activo.',401);
+    }
     if (path.startsWith('/api/demo/participants')) {
       if ((presenter||participant?.role==='manager')&&request.method==='POST'&&!path.endsWith('/switch')) await this.scheduleOutbox();
       return grantRequest(this.storage,this.snapshot(),request,path,presenter,participant);
@@ -126,7 +129,7 @@ export class ClubDemo extends DurableObject {
     if (session && role!=='member') return fail('La sesión solo autoriza el servicio de esta mesa.',403);
     const {memberId,tableId,tableSession} = context ?? {};
     const actor = session ? {tableId:session.table_id,tableSession:session.id}
-      : participant ? {unitId:participant.unit,participantId:participant.person}
+      : participant ? {unitId:participant.unit,participantId:participant.person,memberId:participant.role==='member'?participant.member:undefined}
       : tableId ? {tableId,tableSession} : {memberId};
     const normalized = JSON.stringify({role,action,data,actor});
     // Schedule before the transaction. An alarm never sees uncommitted SQLite writes.
@@ -140,7 +143,7 @@ export class ClubDemo extends DurableObject {
       if (session && !tableCanAct(before,session,action,data)) return fail('La sesión solo autoriza operaciones de esta mesa.',403);
       if (role==='member' && (actor.tableId
         ? typeof actor.tableId !== 'string' || !Object.hasOwn(before.entities,actor.tableId) || before.entities[actor.tableId]?.type!=='table' || typeof actor.tableSession!=='string' || !uuid.test(actor.tableSession)
-        : typeof memberId !== 'string' || !Object.hasOwn(before.entities,memberId) || before.entities[memberId]?.type!=='member')) {
+        : typeof actor.memberId !== 'string' || !Object.hasOwn(before.entities,actor.memberId) || before.entities[actor.memberId]?.type!=='member')) {
         return fail('El socio o la mesa no está disponible.',400);
       }
       let after;

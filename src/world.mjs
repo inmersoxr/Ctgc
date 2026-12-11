@@ -85,7 +85,7 @@ export const stockAvailable = (w,id) => w.entities[id].qty - list(w,'order')
   .reduce((n,l)=>n+(l.state==='Pendiente'?(l.recipe[id]||0)*l.qty:0),0);
 export const dishAvailable = (w,d) => d.available ?? (!d.paused&&Object.entries(d.recipe).every(([id,qty])=>stockAvailable(w,id)>=qty));
 const gates = {
-  reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'],
+  reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'], attend:['sports'],
   invite:['member','membership'], access:['security'], order:['member','waiter'], table:['waiter'],
   modify:['waiter'], service:['member'], serve:['waiter'], releaseOrder:['kitchen'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
   purchase:['purchase'], receive:['purchase'], task:['maintenance','ops','cleaning'],
@@ -250,6 +250,13 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(!registrations.some(e=>e.member===attendee),'La membresía ya está inscrita.');
     check(!memberConflict(attendee,session.start,session.end),'Ese participante tiene otra actividad en el mismo horario.');
     subject=add('enrollment','Inscripción · '+session.name,{session:session.id,member:attendee,bookedBy:memberId,site:session.site,state:'Confirmada'});
+  }
+  if(action==='attend'){
+    subject=get(data.id,'enrollment');
+    check(!blocked(w,subject.site),'La instalación está bloqueada.');
+    check(subject.state==='Confirmada'&&['Asistió','No asistió'].includes(data.status),'Estado de asistencia inválido.');
+    subject.attendance=data.status;
+    subject.attendanceAt=now;
   }
   if(action==='invite') subject=add('invite',text(data.name),{state:'Invitado',code:key.slice(0,8).toUpperCase(),member:role==='member'?memberId:undefined});
   if(action==='access'){
