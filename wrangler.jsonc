@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ctgc-demo-api",
+  "main": "server/demo-worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["fetch_redirect_error"],
+  "vars": {
+    "CTGC_FRONTEND_ORIGIN": "https://inmersoxr.github.io",
+    "CTGC_ENTITY_SPACE": "ctgc"
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "CTGC", "class_name": "ClubDemo" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ClubDemo"] }]
+}

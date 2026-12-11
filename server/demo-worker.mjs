@@ -1,0 +1,140 @@
+import {DurableObject} from 'cloudflare:workers';
+import {apply,roles,seed} from '../src/world.mjs';
+import {coreClient} from './entity-core.mjs';
+import {operationBatch} from './demo-projection.mjs';
+
+const json = (value,status=200) => Response.json(value,{status});
+const fail = (message,status) => json({error:message},status);
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const encoder = new TextEncoder();
+
+async function authorized(request,env) {
+  if (typeof env.CTGC_DEMO_KEY !== 'string' || env.CTGC_DEMO_KEY.length < 24) return false;
+  const received = request.headers.get('Authorization') ?? '';
+  if (received.length > 256) return false;
+  const digests = await Promise.all([received,'Bearer '+env.CTGC_DEMO_KEY]
+    .map(value=>crypto.subtle.digest('SHA-256',encoder.encode(value))));
+  const a = new Uint8Array(digests[0]), b = new Uint8Array(digests[1]);
+  return a.reduce((difference,byte,i)=>difference|(byte^b[i]),0)===0;
+}
+
+export default {
+  async fetch(request,env) {
+    const response = await route(request,env);
+    const headers = new Headers(response.headers);
+    headers.set('Cache-Control','no-store');
+    headers.set('Vary','Origin');
+    if (request.headers.get('Origin') === env.CTGC_FRONTEND_ORIGIN) {
+      headers.set('Access-Control-Allow-Origin',env.CTGC_FRONTEND_ORIGIN);
+      headers.set('Access-Control-Allow-Methods','GET, POST, OPTIONS');
+      headers.set('Access-Control-Allow-Headers','Authorization, Content-Type');
+    }
+    return new Response(response.body,{status:response.status,headers});
+  }
+};
+
+async function route(request,env) {
+  const origin = request.headers.get('Origin');
+  if (origin && origin !== env.CTGC_FRONTEND_ORIGIN) return fail('Origen no autorizado.',403);
+  const path = new URL(request.url).pathname;
+  if (!['/api/demo','/api/demo/actions','/api/demo/core'].includes(path)) return fail('Ruta inexistente.',404);
+  if (request.method === 'OPTIONS') return new Response(null,{status:204});
+  const method = path.endsWith('/actions') ? 'POST' : 'GET';
+  if (request.method !== method) return fail('Método no permitido.',405);
+  if (!await authorized(request,env)) return fail('Ingresa el código de acceso de la demostración.',401);
+  try {
+    return await env.CTGC.getByName('ctgc-demo').fetch(request);
+  } catch {
+    return fail('El servicio de demostración no está disponible.',503);
+  }
+}
+
+export class ClubDemo extends DurableObject {
+  constructor(ctx,env) {
+    super(ctx,env);
+    this.storage = ctx.storage;
+    this.sql = ctx.storage.sql;
+    this.env = env;
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS world (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, command TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL);`);
+  }
+
+  snapshot() {
+    const saved = this.sql.exec('SELECT payload FROM world WHERE id=1').toArray()[0];
+    return saved ? JSON.parse(saved.payload) : seed();
+  }
+
+  state() {
+    const {operations,...world} = this.snapshot();
+    const {count} = this.sql.exec('SELECT count(*) AS count FROM outbox').one();
+    return json({world,corePending:count});
+  }
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/demo/core') {
+      try {
+        await coreClient(this.env).verifySpace();
+        return json({space:this.env.CTGC_ENTITY_SPACE,connected:true});
+      } catch {
+        return fail('Entity Core no confirmó la conexión.',503);
+      }
+    }
+    if (request.method === 'GET') return this.state();
+    const input = await request.text();
+    if (encoder.encode(input).length > 16384) return fail('Operación demasiado grande.',413);
+    let command;
+    try { command = JSON.parse(input); } catch { return fail('Operación mal formada.',400); }
+    const {id,role,action,data,context} = command ?? {};
+    if (typeof id !== 'string' || !uuid.test(id) || typeof role !== 'string' || !Object.hasOwn(roles,role) ||
+        typeof action !== 'string' || !/^[A-Za-z]{1,30}$/.test(action) ||
+        !data || typeof data !== 'object' || Array.isArray(data)) {
+      return fail('Operación no válida.',400);
+    }
+    const {memberId,tableId,tableSession} = context ?? {};
+    const actor = tableId ? {tableId,tableSession} : {memberId};
+    const normalized = JSON.stringify({role,action,data,actor});
+    // Schedule before the transaction. An alarm never sees uncommitted SQLite writes.
+    if (await this.storage.getAlarm() === null) await this.storage.setAlarm(Date.now()+3000);
+    return this.storage.transactionSync(()=>{
+      const previous = this.sql.exec('SELECT command FROM actions WHERE id=?',id).toArray()[0];
+      if (previous) return previous.command === normalized ? this.state() : fail('Operación repetida con otros datos.',409);
+      const before = this.snapshot();
+      if (role==='member' && (tableId
+        ? typeof tableId !== 'string' || !Object.hasOwn(before.entities,tableId) || before.entities[tableId]?.type!=='table' || typeof tableSession!=='string' || !uuid.test(tableSession)
+        : typeof memberId !== 'string' || !Object.hasOwn(before.entities,memberId) || before.entities[memberId]?.type!=='member')) {
+        return fail('El socio o la mesa no está disponible.',400);
+      }
+      let after;
+      try { after = apply(before,role,action,data,id,undefined,actor); }
+      catch (error) {
+        return fail(error.constructor === Error ? error.message : 'No se pudo aplicar la operación.',409);
+      }
+      const batch = operationBatch(before,after);
+      if (batch.entities.length>500 || batch.relations.length>1000) return fail('La operación excede el tamaño admitido por Core.',409);
+      this.sql.exec('INSERT INTO actions VALUES (?,?)',id,normalized);
+      this.sql.exec('INSERT INTO world VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',JSON.stringify(after));
+      this.sql.exec('INSERT INTO outbox VALUES (?,?)',after.revision,JSON.stringify(batch));
+      return this.state();
+    });
+  }
+
+  async alarm() {
+    const core = coreClient(this.env);
+    for (let i=0;i<12;i++) {
+      const row = this.sql.exec('SELECT seq,payload FROM outbox ORDER BY seq LIMIT 1').toArray()[0];
+      if (!row) return;
+      try { await core.entityize(JSON.parse(row.payload)); }
+      catch {
+        await this.storage.setAlarm(Date.now()+30000);
+        return;
+      }
+      this.sql.exec('DELETE FROM outbox WHERE seq=?',row.seq);
+    }
+    if (this.sql.exec('SELECT seq FROM outbox LIMIT 1').toArray().length) {
+      const next = await this.storage.getAlarm();
+      if (next === null) await this.storage.setAlarm(Date.now()+1000);
+    }
+  }
+}

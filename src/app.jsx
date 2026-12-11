@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
 import {blocked,dishAvailable,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
+import {clearDemoKey,connected,hasDemoKey,openDemo,readDemo,writeDemo} from './shared-demo.mjs';
 import AppMenu from './AppMenu.jsx';
 import {familyFor} from './applications.mjs';
 import {QRCodeSVG} from 'qrcode.react';
@@ -395,6 +396,32 @@ const tour=[
 function App(){
   const [w,setW]=useState(null),[role,setRole]=useState('ops'),[selected,select]=useState(''),[toast,setToast]=useState(''),[memberTab,setMemberTab]=useState('agenda'),[opsTab,setOpsTab]=useState('recinto'),[guide,setGuide]=useState(-1),[busy,setBusy]=useState(false),[dialog,setDialog]=useState(''),[menu,setMenu]=useState(false),[entityStack,setEntityStack]=useState([]);
   const [memberId,setMemberId]=useState('m1');
+  const [signedIn,setSignedIn]=useState(hasDemoKey);
+  const [loginError,setLoginError]=useState('');
+  const [pendingCore,setPendingCore]=useState(0);
+  const acceptShared=({world,corePending})=>{
+    setW(previous=>!previous||world.revision>=previous.revision?world:previous);
+    setPendingCore(corePending);
+  };
+  function signOut(){
+    clearDemoKey();
+    setSignedIn(false);
+    setW(null);
+  }
+  async function signIn(event){
+    event.preventDefault();
+    const access=new FormData(event.currentTarget).get('access').trim();
+    setBusy(true);
+    setLoginError('');
+    try {
+      acceptShared(await openDemo(access));
+      setSignedIn(true);
+    } catch(error) {
+      setLoginError(error.status===401?error.message:'No se pudo abrir la demostración compartida. Intenta de nuevo.');
+    } finally {
+      setBusy(false);
+    }
+  }
   const [tableSession,setTableSession]=useState(null);
   const [meal,setMeal]=useState(null);
   const showEntity=id=>{if(!tableContext&&canInspect(w?.entities[id],role,memberId))setEntityStack(stack=>stack.at(-1)===id?stack:[...stack,id]);};
@@ -403,11 +430,40 @@ function App(){
     if(location.hash.startsWith('#mesa/'))history.replaceState(null,'',location.pathname+location.search);
     setMeal(null);setTableContext(null);setRole(r);select(id);setOpsTab('recinto');if(r==='member')setMemberTab('agenda');window.scrollTo(0,0);};
   useEffect(()=>{
-    const sync=()=>read().then(setW).catch(e=>setToast(e.message));
-    sync();changes.addEventListener('message',sync);
+    if(connected&&!signedIn)return;
+    let active=true,syncing=false;
+    const sync=async()=>{
+      if(syncing)return;
+      syncing=true;
+      try {
+        if(connected){
+          const result=await readDemo();
+          if(active)acceptShared(result);
+        }else{
+          const world=await read();
+          if(active)setW(world);
+        }
+      }catch(error){
+        if(!active)return;
+        if(connected&&error.status===401){
+          signOut();
+          setLoginError(error.message);
+        }else setToast(error.message);
+      }finally{
+        syncing=false;
+      }
+    };
+    sync();
+    const timer=connected?window.setInterval(sync,2500):null;
+    if(!connected)changes.addEventListener('message',sync);
     window.addEventListener('focus',sync);
-    return ()=>{changes.removeEventListener('message',sync);window.removeEventListener('focus',sync);};
-  },[]);
+    return ()=>{
+      active=false;
+      if(timer!==null)window.clearInterval(timer);
+      if(!connected)changes.removeEventListener('message',sync);
+      window.removeEventListener('focus',sync);
+    };
+  },[signedIn]);
   useEffect(()=>{
     if(!w)return;
     function followTable(){
@@ -428,8 +484,9 @@ function App(){
     setBusy(true);
     try{
       const context=tableContext?{tableId:tableContext.id,tableSession}:{memberId};
-      const next=await write(role,action,data,context);
-      setW(next);if(!quiet)setToast(names[action]||'Operación guardada');return true;
+      if(connected)acceptShared(await writeDemo(role,action,data,context));
+      else setW(await write(role,action,data,context));
+      if(!quiet)setToast(names[action]||'Operación guardada');return true;
     }catch(e){setToast(e.message);return false;}finally{setBusy(false);}
   }
   function step(i){
@@ -451,6 +508,14 @@ function App(){
     return <button className={className+(active?' active':'')} aria-current={active?'location':undefined}
       onClick={()=>navigate(target)} key={target}><Icon size={18}/>{label}</button>;
   });
+  if(connected&&!signedIn)return <main className="demo-login">
+    <h1>Entity Intelligent Club</h1>
+    <form onSubmit={signIn}>
+      <label>Código de la demostración <input name="access" type="password" required autoComplete="off" maxLength={200}/></label>
+      <button type="submit" className="primary" disabled={busy}>Entrar</button>
+    </form>
+    {loginError&&<p role="alert">{loginError}</p>}
+  </main>;
   if(!w)return <p role="status">{toast||'Abriendo Entity Intelligent Club…'}</p>;
   return <EntityContext.Provider value={showEntity}><MemberContext.Provider value={memberId}><div className="app">
     <header className="topbar"><div className="brand"><span className="logo"><Command size={25}/></span><div><b>Entity <span>Intelligent Club</span></b><small>CUENCA TENIS & GOLF CLUB</small></div></div>
@@ -458,7 +523,7 @@ function App(){
     {!tableContext&&<aside className="sidebar"><span className="nav-label">{role==='member'?'MI CLUB':familyFor(role)?.name.toUpperCase()}</span><nav aria-label="Navegación de la aplicación">{navItems('nav')}</nav><div className="sidebar-bottom"><button className="nav" onClick={()=>setDialog('about')}><CircleHelp size={17}/> Acerca de la demo</button><small>POWERED BY ENTITY OS</small></div></aside>}
     <main className={tableContext?'table-workspace':undefined}>
       <div className="breadcrumb">CTGC <ChevronRight size={13}/> {role==='ops'?'Operaciones':roles[role]}</div>
-      <div className="page-heading"><div><h1>{role==='ops'?'Club Operations Center':tableContext?'Carta de mesa':role==='member'?'Mi Club':roles[role]}</h1><p>{intros[role]}</p></div><span className="demo"><i/> Demo local</span></div>
+      <div className="page-heading"><div><h1>{role==='ops'?'Club Operations Center':tableContext?'Carta de mesa':role==='member'?'Mi Club':roles[role]}</h1><p>{intros[role]}</p></div><span className="demo"><i/> {connected?'Demo compartida':'Demo local'}</span></div>
       {guide>=0&&<div className="guide"><Play size={17}/><span><b>{guide+1} / {tour.length}</b> {tour[guide][1]}</span><button className="outline" onClick={()=>step(guide+1<tour.length?guide+1:-1)}>{guide+1<tour.length?'Continuar':'Finalizar'}</button><button className="icon" aria-label="Cerrar presentación" onClick={()=>step(-1)}><X size={16}/></button></div>}
       {role==='ops'&&<><nav className="tabs">{[['recinto','Vista del recinto'],['tareas','Tareas e incidencias']].map(([id,label])=><button key={id} className={opsTab===id?'selected':''} onClick={()=>setOpsTab(id)}>{label}</button>)}</nav>{opsTab==='recinto'?<Global {...{w,role,select,selected,run}} go={changeRole}/>:<TaskBoard {...{w,role,run}}/>}</>}
       {role==='member'&&tableContext&&<Food key={tableContext.id} {...{w,role,run,tableContext,tableSession}}/>}
@@ -477,7 +542,7 @@ function App(){
     {menu&&<AppMenu role={role} onClose={()=>setMenu(false)} onChoose={id=>{changeRole(id);setMenu(false);}}/>}
     {toast&&<div role="status"  className="toast">{toast}</div>}
     {dialog&&<div className="overlay" onClick={()=>setDialog('')}><section className="card dialog" role="dialog" aria-modal="true" aria-label={dialog==='about'?'Acerca de la demo':'Actividad'} onClick={e=>e.stopPropagation()}><header className="card-head"><h2>{dialog==='about'?'Acerca de la demo':'Actividad del Modelo del Mundo'}</h2><button className="icon" aria-label="Cerrar" onClick={()=>setDialog('')}><X size={18}/></button></header>
-    {dialog==='about'?<div className="site-info"><p>El escenario se guarda en este navegador y se sincroniza entre pestañas. La geometría y los datos del complejo son referenciales.</p><button className="outline" onClick={()=>setDialog('reset')}>Restaurar escenario</button></div>:dialog==='reset'?<div className="site-info"><p>Se borrarán los cambios realizados en esta demostración.</p><button className="primary" onClick={()=>reset().then(v=>{setW(v);changeRole('ops');setDialog('');})}>Restaurar datos iniciales</button></div>:<Rows data={w.events.filter(e=>role!=='member'||(e.role==='member'&&(e.actor??'m1')===memberId)).slice(0,12)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {dates.format(new Date(e.at))}</small></div>}/>}</section></div>}
+    {dialog==='about'?<div className="site-info">{connected?<><p>La demostración se comparte entre dispositivos. {pendingCore>0?`Operaciones pendientes de enviar a Entity Core: ${pendingCore}.`:'El servidor no tiene operaciones pendientes de enviar a Entity Core.'}</p><button className="outline" onClick={()=>{signOut();setDialog('');}}>Cerrar sesión</button></>:<><p>El escenario se guarda en este navegador y se sincroniza entre pestañas.</p><button className="outline" onClick={()=>setDialog('reset')}>Restaurar escenario</button></>}<p>La geometría y los datos del complejo son referenciales.</p></div>:dialog==='reset'?<div className="site-info"><p>Se borrarán los cambios realizados en esta demostración.</p><button className="primary" onClick={()=>reset().then(v=>{setW(v);changeRole('ops');setDialog('');})}>Restaurar datos iniciales</button></div>:<Rows data={w.events.filter(e=>role!=='member'||(e.role==='member'&&(e.actor??'m1')===memberId)).slice(0,12)} render={e=><div className="row-main"><b>{names[e.action]||e.action}</b><small>{e.name} · {dates.format(new Date(e.at))}</small></div>}/>}</section></div>}
   </div></MemberContext.Provider></EntityContext.Provider>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

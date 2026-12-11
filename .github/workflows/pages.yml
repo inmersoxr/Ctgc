@@ -24,6 +24,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          VITE_CTGC_WORKER_URL: ${{ vars.CTGC_WORKER_URL }}
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist

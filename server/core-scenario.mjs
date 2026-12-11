@@ -1,15 +1,16 @@
 import {createHash} from 'node:crypto';
 import {seed} from '../src/world.mjs';
 
-// Import the reference topology only. Operational records belong to the future domain API.
-const types={organization:'Organization',site:'Place',camera:'Camera',sensor:'Sensor',asset:'Resource',table:'Resource'};
+import {referenceTypes} from './core-types.mjs';
+
+// Bootstrap only the reference topology. The demo API sends its operational changes separately.
 
 export function referenceTopology(){
   const world=seed();
-  const source=Object.values(world.entities).filter(e=>Object.hasOwn(types,e.type));
+  const source=Object.values(world.entities).filter(e=>Object.hasOwn(referenceTypes,e.type));
   const refs=new Map(source.map(e=>[e.id,{namespace:'ctgc:'+e.type,key:e.id}]));
   const entities=source.map(e=>({
-    ...refs.get(e.id),type:types[e.type],attributes:{
+    ...refs.get(e.id),type:referenceTypes[e.type],attributes:{
       name:e.name,
       provenance:'CTGC · geometría y datos referenciales',
       ...(e.category?{category:e.category}:{}),

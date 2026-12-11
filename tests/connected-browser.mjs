@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import {spawn,spawnSync} from 'node:child_process';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {dirname,join,resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {setTimeout as delay} from 'node:timers/promises';
+import {convertV4MiniflareOptions,Miniflare} from 'miniflare';
+import {chromium} from 'playwright-core';
+
+const folder = await mkdtemp(join(tmpdir(),'ctgc-worker-test-'));
+const frontend = 'http://127.0.0.1:4310';
+const access = randomBytes(32).toString('base64url');
+const coreToken = process.env.CTGC_TEST_CORE_TOKEN ?? randomBytes(32).toString('base64url');
+const delivered = [];
+const bundle = resolve(process.argv[2]);
+const worker = new Miniflare(convertV4MiniflareOptions({
+  resourcePersistencePath:join(folder,'storage'),
+  modules:true,modulesRoot:dirname(bundle),scriptPath:bundle,compatibilityDate:'2026-10-01',
+  compatibilityFlags:['fetch_redirect_error'],
+  durableObjects:{CTGC:{className:'ClubDemo',useSQLite:true}},
+  bindings:{CTGC_FRONTEND_ORIGIN:frontend,CTGC_DEMO_KEY:access,
+    CTGC_ENTITY_ORIGIN:'https://ctgc-core.test',CTGC_ENTITY_TOKEN:coreToken,CTGC_ENTITY_SPACE:'ctgc'},
+  outboundService:async request=>{
+    assert.equal(request.headers.get('Authorization'),'Bearer '+coreToken);
+    const url = new URL(request.url);
+    assert.equal(url.host,'ctgc-core.test');
+    if (url.pathname==='/v1/entityization') delivered.push(await request.clone().json());
+    if (process.env.CTGC_TEST_CORE_HTTP) {
+      const next = new URL(url.pathname+url.search,process.env.CTGC_TEST_CORE_HTTP);
+      assert.equal(next.hostname,'127.0.0.1');
+      return fetch(new Request(next,request));
+    }
+    if (url.pathname==='/v1/context/status') return Response.json({space:'ctgc'});
+    if (url.pathname==='/v1/entityization') {
+      const batch = delivered.at(-1);
+      return Response.json({entities:batch.entities.map(e=>e.key),
+        relations:batch.relations.map((_,i)=>'relation-'+i)},{status:201});
+    }
+    return new Response(null,{status:404});
+  }
+}));
+let browser,preview;
+try {
+  const workerUrl = (await worker.ready).origin;
+  const request = (path,options)=>fetch(workerUrl+path,options);
+  assert.equal((await request('/api/demo')).status,401);
+  assert.equal((await request('/api/demo',{headers:{Origin:'https://example.test'}})).status,403);
+  const headers = {Authorization:'Bearer '+access,'Content-Type':'application/json'};
+  const coreStatus=await request('/api/demo/core',{headers});
+  assert.deepEqual(await coreStatus.json(),{space:'ctgc',connected:true});
+  const build = spawnSync(process.execPath,['node_modules/vite/bin/vite.js','build','--outDir',join(folder,'dist')],{
+    env:{...process.env,VITE_CTGC_WORKER_URL:workerUrl},stdio:'inherit'
+  });
+  assert.equal(build.status,0);
+  preview = spawn(process.execPath,['node_modules/vite/bin/vite.js','preview','--outDir',join(folder,'dist'),
+    '--host','127.0.0.1','--port','4310','--strictPort'],{stdio:'ignore'});
+  let running = false;
+  for (let i=0;i<30&&!running;i++) {
+    try { running=(await fetch(frontend)).ok; } catch { await delay(150); }
+  }
+  assert.ok(running,'La interfaz compilada está disponible.');
+  browser=await chromium.launch({executablePath:process.env.CHROMIUM??'/usr/bin/chromium',
+    headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader']});
+  const page = await (await browser.newContext({viewport:{width:1440,height:920}})).newPage();
+  const kitchen = await (await browser.newContext({viewport:{width:1440,height:920}})).newPage();
+  async function login(tab,url) {
+    await tab.goto(url);
+    await tab.getByLabel('Código de la demostración').fill(access);
+    await tab.getByRole('button',{name:'Entrar',exact:true}).click();
+  }
+  await login(page,frontend+'/#mesa/mesa');
+  await login(kitchen,frontend);
+  await kitchen.getByRole('button',{name:'Aplicaciones',exact:true}).click();
+  await kitchen.getByRole('button',{name:'Gastronomía',exact:true}).click();
+  await kitchen.getByRole('button',{name:'Chef / KDS',exact:true}).click();
+  await page.getByRole('button',{name:'Agregar al pedido',exact:true}).click();
+  await page.getByRole('button',{name:'Enviar a cocina',exact:true}).click();
+  await kitchen.getByRole('button',{name:'Iniciar',exact:true}).click();
+  await kitchen.getByRole('button',{name:'Marcar listo',exact:true}).click();
+  await page.getByText('Listo',{exact:true}).first().waitFor();
+  const start = '2027-07-13T16:00:00Z';
+  const command = {role:'sports',action:'reserve',data:{site:'tenis',start,duration:60}};
+  const send = id=>request('/api/demo/actions',{method:'POST',headers,body:JSON.stringify({...command,id})});
+  const ids = [randomUUID(),randomUUID()];
+  const outcomes = await Promise.all(ids.map(send));
+  assert.deepEqual(outcomes.map(r=>r.status).sort(),[200,409]);
+  const reserved = outcomes.findIndex(outcome=>outcome.ok);
+  const {world}=await outcomes[reserved].json();
+  const repeat=await send(ids[reserved]);
+  assert.equal((await repeat.json()).world.revision,world.revision);
+  await page.reload();
+  await page.getByText('Listo',{exact:true}).first().waitFor();
+  let pending = -1;
+  for (let i=0;i<30;i++) {
+    pending=(await (await request('/api/demo',{headers})).json()).corePending;
+    if (pending===0) break;
+    await delay(350);
+  }
+  assert.equal(pending,0,'Las operaciones deben salir de la cola al quedar confirmadas en Core.');
+  assert.ok(delivered.some(b=>b.entities.some(e=>e.type==='Order'&&e.state.state==='Listo')));
+  assert.ok(delivered.some(b=>b.relations.some(e=>e.type==='located_in'&&e.target.key==='tenis')));
+  console.log('Mesa y cocina en dos sesiones independientes, reservas concurrentes, recarga y proyección al Core verificadas.');
+} finally {
+  await browser?.close();
+  preview?.kill();
+  await worker.dispose();
+  await rm(folder,{recursive:true,force:true});
+}
