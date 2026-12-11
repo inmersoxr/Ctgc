@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       worker_url: ${{ steps.backend.outputs.origin }}
+      publish: ${{ steps.backend.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,19 +40,23 @@ jobs:
           CTGC_RELEASE_ORIGIN: ${{ inputs.worker_url }}
         run: node scripts/pages-worker-origin.mjs
       - run: npm run build
+        if: steps.backend.outputs.publish == 'true'
         env:
           VITE_CTGC_WORKER_URL: ${{ steps.backend.outputs.origin }}
       - name: Record the public build configuration
+        if: steps.backend.outputs.publish == 'true'
         env:
           CTGC_WORKER_URL: ${{ steps.backend.outputs.origin }}
         run: |
           node --input-type=module -e 'const {CTGC_WORKER_URL,GITHUB_SHA}=process.env; console.log(JSON.stringify({worker:CTGC_WORKER_URL,revision:GITHUB_SHA}));' > dist/ctgc-release.json
       - uses: actions/upload-pages-artifact@v4
+        if: steps.backend.outputs.publish == 'true'
         with:
           path: dist
 
   deploy:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write
