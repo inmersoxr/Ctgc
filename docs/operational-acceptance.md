@@ -15,10 +15,12 @@ La reserva de almuerzo puede incorporar a Juan y Pedro tras aceptar la salida de
 
 Prioridad operativa: cerrar publicación, aplicar identidad y autorización estructural, y después profundizar por circuito con pruebas de interacción, concurrencia, persistencia y evidencias en la versión publicada. Solo se da por aceptado un recorrido cuando sus operaciones y consecuencias se demuestran. La interfaz y el estado conectados prevalecen en la publicación una vez certificados; el modo local se conserva para pruebas y presentación offline.
 
-## Publicación y reconexión
+## Comunicación saliente con Core
 
-La disponibilidad de la demo se verifica contra su propio Worker y SQLite. El acceso, las operaciones, los permisos y la publicación web continúan cuando Entity Core está fuera de línea. La cola de sincronización se mantiene en el Worker.
+El transporte vigente usa el Worker de CTGC como intermediario persistente. Windows consulta por HTTPS los trabajos pendientes, los ejecuta en la API loopback del Core original y devuelve los acuses. La entidadización mantiene sus request_id para poder repetirse tras una interrupción. Los trabajos se arriendan durante 30 segundos, y los resultados se conservan para recuperar confirmaciones perdidas.
 
-Entity-Core-CTGC-Reconecta.exe es el instalador privado. Reutiliza la carpeta de datos de Windows, conserva el proceso de Core si se pierde el túnel y alterna HTTP/2 y QUIC al reintentar. Vincula el nuevo origen HTTPS al Worker de CTGC con una solicitud firmada y una credencial de datos por sesión. El vínculo caduca si el instalador deja de renovarlo. El proceso automático usa la configuración existente de CTGC en GitHub.
+Las consultas del presentador generan trabajos de lectura con rutas permitidas de entidades y grafos. El conector solo admite esas lecturas y la entidadización. El acceso se autentica con una clave derivada de la credencial existente, incorporada al instalador privado. Los tokens de acceso al Core local son independientes y se regeneran por inicio.
 
-La arquitectura de publicación se verificó primero en la ejecución 48809146594. La certificación en el equipo Windows requiere que ese equipo ejecute Core. Hasta ese momento, el estado de producción y la sincronización se verifican de forma independiente.
+Entity-Core-CTGC-Saliente.exe conserva Python oficial, el Core original y la carpeta de SQLite de Windows. La disponibilidad de CTGC depende de su Worker y almacenamiento, y la sincronización se reanuda cuando el conector está abierto. La publicación y el conector saliente prescinden de Quick Tunnel y de sus direcciones cambiantes.
+
+La verificación de la comunicación usa Core original con SQLite aislado y navegadores independientes. La confirmación del equipo Windows se comprueba mediante el workflow core-connection.

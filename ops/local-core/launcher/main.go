@@ -100,7 +100,7 @@ func run() error {
 		return err
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--verify-package" {
-		for _, name := range []string{"runtime/python.exe", "runtime/cloudflared.exe",
+		for _, name := range []string{"runtime/python.exe",
 			"runtime/Lib/site-packages/uvicorn/__init__.py", "install.py", "grant.json", "bootstrap.json",
 			"core/services/entity-api/app/main.py"} {
 			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(name))); err != nil {

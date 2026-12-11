@@ -35,6 +35,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: python3 -m unittest discover -s ops/local-core -p test_install.py
       - run: npm exec -- wrangler deploy --dry-run --outdir "$RUNNER_TEMP/ctgc-bundle"
       - name: Verify the connected demo in two browser sessions
         run: |
@@ -64,7 +65,7 @@ jobs:
           CTGC_ENTITY_ORIGIN: ${{ secrets.CTGC_ENTITY_ORIGIN }}
         run: |
           missing=0
-          for name in CLOUDFLARE_API_TOKEN CTGC_ENTITY_TOKEN CTGC_ENTITY_ORIGIN; do
+          for name in CLOUDFLARE_API_TOKEN CTGC_ENTITY_TOKEN; do
             if [[ -z "${!name}" ]]; then
               echo "::error::El secreto de Actions $name no está disponible en este repositorio."
               missing=1
@@ -94,7 +95,7 @@ jobs:
           trap 'rm -f "$bindings"' EXIT
           export CTGC_DEMO_KEY="$(node scripts/demo-key.mjs)"
           echo "::add-mask::$CTGC_DEMO_KEY"
-          node --input-type=module -e 'const {CTGC_ENTITY_TOKEN,CTGC_ENTITY_ORIGIN,CTGC_DEMO_KEY}=process.env; console.log(JSON.stringify({CTGC_ENTITY_TOKEN,CTGC_ENTITY_ORIGIN,CTGC_DEMO_KEY}));' > "$bindings"
+          node --input-type=module -e 'const {CTGC_ENTITY_TOKEN,CTGC_DEMO_KEY}=process.env; console.log(JSON.stringify({CTGC_ENTITY_TOKEN,CTGC_DEMO_KEY}));' > "$bindings"
           npm exec -- wrangler deploy --secrets-file "$bindings"
           node scripts/verify-worker-deploy.mjs
 

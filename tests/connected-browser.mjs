@@ -12,32 +12,17 @@ const folder = await mkdtemp(join(tmpdir(),'ctgc-worker-test-'));
 const frontend = 'http://127.0.0.1:4310';
 const access = randomBytes(32).toString('base64url');
 const coreToken = process.env.CTGC_TEST_CORE_TOKEN ?? randomBytes(32).toString('base64url');
-const pairedOrigin='https://ctgc-test-origin.trycloudflare.com';
-const pairNonce='01'.repeat(16);
 const pairKey=createHmac('sha256',coreToken).update('ctgc-core-pair/v1').digest();
-const linkedToken=createHmac('sha256',pairKey).update('ctgc-core-data/v1\n'+pairNonce).digest('hex');
-let linkedRequests=0;
+const bridgeCredential=createHmac('sha256',pairKey).update('ctgc-core-outbound/v1').digest('hex');
 const delivered = [];
 const attempts = new Map();
 const testRetry = process.env.CTGC_TEST_OUTBOX_RETRY==='1';
 let failedBatch;
 const bundle = resolve(process.argv[2]);
-const worker = new Miniflare(convertV4MiniflareOptions({
-  resourcePersistencePath:join(folder,'storage'),
-  modules:true,modulesRoot:dirname(bundle),scriptPath:bundle,compatibilityDate:'2026-10-01',
-  compatibilityFlags:['fetch_redirect_error'],
-  durableObjects:{CTGC:{className:'ClubDemo',useSQLite:true}},
-  bindings:{CTGC_FRONTEND_ORIGIN:frontend,CTGC_DEMO_KEY:access,
-    CTGC_ENTITY_ORIGIN:'https://ctgc-core.test',CTGC_ENTITY_TOKEN:coreToken,CTGC_ENTITY_SPACE:'ctgc'},
-  outboundService:async request=>{
+const fakeCore=async request=>{
     const url = new URL(request.url);
-    if(url.origin===pairedOrigin){
-      assert.equal(request.headers.get('Authorization'),'Bearer '+linkedToken);
-      linkedRequests++;
-    }else{
-      assert.equal(url.host,'ctgc-core.test');
-      assert.equal(request.headers.get('Authorization'),'Bearer '+coreToken);
-    }
+    assert.equal(url.host,'ctgc-core.test');
+    assert.equal(request.headers.get('Authorization'),'Bearer '+coreToken);
     if (url.pathname==='/v1/entityization') {
       const batch=await request.clone().json();
       attempts.set(batch.request_id,(attempts.get(batch.request_id)??0)+1);
@@ -78,12 +63,46 @@ const worker = new Miniflare(convertV4MiniflareOptions({
       if(entity)return Response.json({id,type:entity.type,attributes:entity.attributes,state:entity.state});
     }
     return new Response(null,{status:404});
-  }
+};
+const worker = new Miniflare(convertV4MiniflareOptions({
+  resourcePersistencePath:join(folder,'storage'),
+  modules:true,modulesRoot:dirname(bundle),scriptPath:bundle,compatibilityDate:'2026-10-01',
+  compatibilityFlags:['fetch_redirect_error'],
+  durableObjects:{CTGC:{className:'ClubDemo',useSQLite:true}},
+  bindings:{CTGC_FRONTEND_ORIGIN:frontend,CTGC_DEMO_KEY:access,
+    CTGC_ENTITY_ORIGIN:'https://ctgc-core.test',CTGC_ENTITY_TOKEN:coreToken,CTGC_ENTITY_SPACE:'ctgc'},
+  outboundService:fakeCore
 }));
-let browser,preview;
+let browser,preview,bridgeLoop;
+let stopBridge=false;
 try {
   const workerUrl = (await worker.ready).origin;
   const request = (path,options)=>fetch(workerUrl+path,options);
+  const bridgePath='/api/demo/core/bridge';
+  const exchange=results=>request(bridgePath,{method:'POST',headers:{
+    Authorization:'Bearer '+bridgeCredential,'Content-Type':'application/json'
+  },body:JSON.stringify({space:'ctgc',results})});
+  assert.equal((await request(bridgePath,{method:'POST',body:'{}'})).status,401);
+  const initialBridge=await exchange([]);
+  assert.equal(initialBridge.status,200);
+  bridgeLoop=(async()=>{
+    let pending=[];
+    while(!stopBridge){
+      const response=await exchange(pending);
+      assert.equal(response.status,200);
+      const {tasks}=await response.json();
+      pending=[];
+      for(const task of tasks){
+        const result=await fakeCore(new Request('https://ctgc-core.test'+task.path,{
+          method:task.method,headers:{Authorization:'Bearer '+coreToken,'Content-Type':'application/json'},
+          body:task.method==='POST'?JSON.stringify(task.body):undefined
+        }));
+        if(result.status===503)continue;
+        pending.push({id:task.id,status:result.status,body:await result.json()});
+      }
+      await delay(40);
+    }
+  })();
   assert.equal((await request('/api/demo')).status,401);
   assert.equal((await request('/api/demo',{headers:{Origin:'https://example.test'}})).status,403);
   const headers = {Authorization:'Bearer '+access,'Content-Type':'application/json'};
@@ -607,7 +626,7 @@ try {
     assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');
     assert.ok((await (await request('/api/demo',{headers})).json()).corePending>0,'La cola conserva las operaciones pendientes.');
   }
-  for (let i=0;i<(testRetry?140:60);i++) {
+  for (let i=0;i<(testRetry?600:480);i++) {
     pending=(await (await request('/api/demo',{headers})).json()).corePending;
     exercisePending=(await (await request(exercisePath,{headers})).json()).corePending;
     if (pending===0&&exercisePending===0) break;
@@ -656,37 +675,10 @@ try {
   assert.ok(isolated.relations.every(relation=>relation.target.namespace.startsWith('ctgc:practice:')));
   console.log('Delegación, revocación, observación espacial, inspección y cierre del matrimonio verificados.');
 
-  if(!process.env.CTGC_TEST_CORE_HTTP){
-    const pair='/api/demo/core/pair';
-    const issuedAt=Date.now();
-    const signed=(timestamp,origin=pairedOrigin)=>{
-      const nonce=pairNonce;
-      const signature=createHmac('sha256',pairKey).update(origin+'\n'+timestamp+'\n'+nonce).digest('hex');
-      return {method:'POST',headers:{Authorization:'CTGC-Pair '+signature,'Content-Type':'application/json'},
-        body:JSON.stringify({origin,issuedAt:timestamp,nonce})};
-    };
-    assert.equal((await request(pair,{method:'POST',body:'{}'})).status,401);
-    assert.equal((await request(pair,signed(issuedAt-180000))).status,401);
-    assert.equal((await request(pair,signed(issuedAt,'https://example.org'))).status,401);
-    assert.equal(linkedRequests,0);
-    assert.equal((await request(pair,signed(issuedAt))).status,200);
-    assert.equal((await request(pair,signed(issuedAt-1))).status,409);
-    assert.deepEqual(await (await request('/api/demo/core',{headers})).json(),{space:'ctgc',connected:true});
-    const pairedTask=await action('maintenance','task',{name:'Probar vínculo renovado',site:'tenis'});
-    assert.equal(pairedTask.status,200);
-    const pairedId=(await pairedTask.json()).world.events[0].subject;
-    let pairedPending=true;
-    for(let attempt=0;attempt<50&&pairedPending;attempt++){
-      pairedPending=(await (await request('/api/demo',{headers})).json()).corePending>0;
-      if(pairedPending)await delay(200);
-    }
-    assert.equal(pairedPending,false);
-    assert.ok(delivered.some(batch=>batch.entities.some(entity=>entity.key===pairedId)));
-    assert.ok(linkedRequests>=3);
-    console.log('Vinculación firmada, caducidad, rechazo de otros orígenes y proyección con credencial de sesión verificados.');
-  }
 
 } finally {
+  stopBridge=true;
+  await bridgeLoop;
   await browser?.close();
   preview?.kill();
   await worker.dispose();

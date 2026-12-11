@@ -1,19 +1,19 @@
-ENTITY CORE PARA CTGC · INSTALADOR PRIVADO PARA WINDOWS
+ENTITY CORE PARA CTGC · CONEXIÓN SALIENTE
 
-Abre Entity-Core-CTGC-Reconecta.exe con doble clic. Incluye Python, Entity Core,
-las dependencias y Cloudflare Tunnel. Reutiliza los datos SQLite en
+Cierra la ventana anterior y abre Entity-Core-CTGC-Saliente.exe con doble clic.
+Incluye Python oficial, Core original y sus dependencias. Reutiliza SQLite en
 %LOCALAPPDATA%\CTGC\EntityCore.
 
-La ventana confirma primero «Core local» y después «Vinculado automáticamente
-con CTGC». El instalador registra el túnel HTTPS y renueva su vínculo.
-Si el túnel se corta, intenta recuperarlo mientras Core local sigue activo.
+La conexión sale desde Windows hacia el Worker exclusivo de CTGC mediante HTTPS.
+El conector recoge trabajos autorizados, los procesa contra Core en loopback y
+devuelve sus confirmaciones. Los trabajos mantienen su identidad al reintentarse.
+Las consultas de fichas se atienden mediante el mismo canal.
 
-La demo de CTGC en GitHub Pages usa su propio Worker y almacenamiento
-persistente. Puede operar desde varios dispositivos mientras Core está
-desconectado. Los cambios pendientes se sincronizan al restablecer el vínculo.
+La ventana muestra «Conectado con CTGC mediante conexión saliente autenticada».
+El conector recupera la conexión automáticamente después de una interrupción.
 
-El ejecutable es un archivo privado de instalación para el propietario del
-entorno. Usa una credencial específica para vincular Core, con una credencial
-de datos distinta en cada inicio. Conserva el ejecutable en privado.
+Mantén el ejecutable en privado. Contiene una credencial derivada exclusiva del
+conector. Los tokens locales se regeneran en cada inicio. No requiere introducir
+secretos, configurar direcciones, ni abrir puertos de entrada.
 
-Ctrl+C detiene los servicios y conserva la base de datos.
+Ctrl+C detiene Core y el conector y conserva la base de datos.

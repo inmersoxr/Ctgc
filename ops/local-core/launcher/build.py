@@ -48,12 +48,11 @@ def add_wheels(source, lock, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ["core", "python-runtime", "wheels", "cloudflared", "cloudflared-license", "credential-dir", "go", "output", "topology"]:
+    for arg in ["core", "python-runtime", "wheels", "credential-dir", "go", "output", "topology"]:
         parser.add_argument("--"+arg, type=Path, required=True)
     parser.add_argument("--verify-native", action="store_true")
     args = parser.parse_args()
     assert fingerprint(args.python_runtime) == PYTHON_DIGEST, "SHA-256 de Python inválido."
-    assert fingerprint(args.cloudflared) == TUNNEL_DIGEST, "SHA-256 de cloudflared inválido."
     archive = subprocess.check_output(["git","-C",str(args.core),"archive","--format=zip","--prefix=core/",
                                        CORE_COMMIT,"services/entity-api/app","services/entity-api/requirements.lock"])
     secrets = {name:(args.credential_dir / path).read_bytes().strip() for name,path in [
@@ -81,10 +80,8 @@ def main():
             upstream.extractall(tree)
         add_wheels(args.wheels,tree / "core" / "services" / "entity-api" / "requirements.lock",
                    runtime / "Lib" / "site-packages")
-        shutil.copyfile(args.cloudflared,runtime / "cloudflared.exe")
         licenses=tree / "licenses"
         licenses.mkdir()
-        shutil.copyfile(args.cloudflared_license,licenses / "cloudflared.txt")
         for name in ("LICENSE","PATENTS"):
             shutil.copyfile(args.go.resolve().parent.parent / name,licenses / ("go-"+name+".txt"))
         shutil.copyfile(SOURCE / "install.py",tree / "install.py")
@@ -102,7 +99,7 @@ def main():
                     bundled.write(path,path.relative_to(tree).as_posix())
         with zipfile.ZipFile(build / "payload.zip") as bundled:
             assert bundled.testzip() is None
-            assert {"runtime/python.exe","runtime/vcruntime140.dll","runtime/cloudflared.exe","install.py"} <= set(bundled.namelist())
+            assert {"runtime/python.exe","runtime/vcruntime140.dll","install.py"} <= set(bundled.namelist())
         shutil.copyfile(SOURCE / "launcher" / "main.go",build / "main.go")
         env = dict(os.environ,CGO_ENABLED="0", GOCACHE=str(build / "go-cache"),GOTOOLCHAIN="local")
         command = [str(args.go.resolve()),"build","-trimpath","-ldflags=-s -w -buildid="]

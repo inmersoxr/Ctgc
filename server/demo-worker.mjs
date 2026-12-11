@@ -3,7 +3,7 @@ import {apply,roles,seed} from '../src/world.mjs';
 import {addOrganizationSeed} from '../src/organization.mjs';
 import {addRestaurantCatalog} from '../src/restaurant-catalog.mjs';
 import {coreClient} from './entity-core.mjs';
-import {leaseMilliseconds,pairedCoreToken,pairingObject,signedPairing} from './core-pairing.mjs';
+import {allowedCoreRequest,bridgeAuthorized,bridgeObject} from './core-bridge.mjs';
 import {operationBatch} from './demo-projection.mjs';
 import {projectionNamespace,queueProjection} from './queue-projection.mjs';
 import {findParticipant,grantRequest,installParticipantAccess,operationalAudit,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
@@ -49,10 +49,10 @@ async function route(request,env) {
   if (origin && origin !== env.CTGC_FRONTEND_ORIGIN) return fail('Origen no autorizado.',403);
   const url=new URL(request.url);
   const path=url.pathname;
-  if(path==='/api/demo/core/pair'){
-    if(origin)return fail('Usa el instalador de Entity Core para vincular el túnel.',403);
-    if(request.method!=='POST')return fail('Método no permitido.',405);
-    return env.CTGC.getByName(pairingObject).fetch(request);
+  if(path==='/api/demo/core/bridge'){
+    if(origin||request.method!=='POST')return fail('Ruta reservada al conector de Core.',403);
+    if(!await bridgeAuthorized(request,env.CTGC_ENTITY_TOKEN))return fail('Conector no autorizado.',401);
+    return env.CTGC.getByName(bridgeObject).fetch(request);
   }
   const practice=url.searchParams.get('scenario')==='practice';
   const table = tableRoute.test(path);
@@ -79,6 +79,9 @@ export class ClubDemo extends DurableObject {
       CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, command TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS practice_state (id INTEGER PRIMARY KEY, generation TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS bridge_meta(id INTEGER PRIMARY KEY,last_seen INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS bridge_jobs(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,payload TEXT NOT NULL,
+        result TEXT,lease INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS core_references(namespace TEXT NOT NULL, external_id TEXT NOT NULL,
         core_id TEXT NOT NULL, confirmed_at TEXT NOT NULL, PRIMARY KEY(namespace,external_id));`);
     installTableAccess(this.sql);
@@ -171,42 +174,74 @@ export class ClubDemo extends DurableObject {
     }
   }
 
-  async activeCorePairing() {
-    const link=await this.storage.get('paired-core');
-    return link&&Date.now()-link.issuedAt<leaseMilliseconds?link:null;
-  }
-
   async coreRemote() {
-    const link=await this.env.CTGC.getByName(pairingObject).activeCorePairing();
-    if(!link)return coreClient(this.env);
-    return coreClient({...this.env,CTGC_ENTITY_ORIGIN:link.origin,
-      CTGC_ENTITY_TOKEN:await pairedCoreToken(this.env.CTGC_ENTITY_TOKEN,link.nonce)});
+    const broker=this.env.CTGC.getByName(bridgeObject);
+    return coreClient({...this.env,CTGC_ENTITY_ORIGIN:'https://ctgc-core.invalid'},async(url,options)=>{
+      const path=new URL(url).pathname+new URL(url).search;
+      if(path==='/v1/context/status'){
+        if(!await broker.bridgeHealthy())return new Response(null,{status:503});
+        return Response.json({space:'ctgc'});
+      }
+      return Response.json(await broker.requestCore(path,options.method,options.body?JSON.parse(options.body):null));
+    });
   }
 
-  async pairCore(request) {
-    const proposal=await signedPairing(request,this.env.CTGC_ENTITY_TOKEN);
-    if(!proposal)return fail('El instalador no pudo autenticar el vínculo.',401);
-    const current=await this.storage.get('paired-core');
-    if(current?.issuedAt>proposal.issuedAt)return fail('El vínculo recibido ya fue reemplazado.',409);
-    try {
-      const token=await pairedCoreToken(this.env.CTGC_ENTITY_TOKEN,proposal.nonce);
-      await coreClient({...this.env,CTGC_ENTITY_ORIGIN:proposal.origin,CTGC_ENTITY_TOKEN:token}).verifySpace();
-    } catch {
-      return fail('El túnel aún no confirma el espacio CTGC.',503);
+  async bridgeHealthy() {
+    const last=this.sql.exec('SELECT last_seen FROM bridge_meta WHERE id=1').toArray()[0]?.last_seen;
+    return Number.isFinite(last)&&Date.now()-last<45000;
+  }
+
+  async requestCore(path,method,body) {
+    if(!allowedCoreRequest(path,method))throw Error('Consulta de Core no autorizada.');
+    const id=method==='POST'?body.request_id:crypto.randomUUID();
+    const payload=JSON.stringify({path,method,body});
+    const previous=this.sql.exec('SELECT fingerprint FROM bridge_jobs WHERE id=?',id).toArray()[0];
+    if(previous&&previous.fingerprint!==payload)throw Error('Conflicto de identidad del trabajo.');
+    this.sql.exec('INSERT OR IGNORE INTO bridge_jobs(id,fingerprint,payload,created) VALUES (?,?,?,?)',id,payload,payload,Date.now());
+    const deadline=Date.now()+7000;
+    while(Date.now()<deadline){
+      const row=this.sql.exec('SELECT result FROM bridge_jobs WHERE id=?',id).toArray()[0];
+      if(row?.result){
+        const response=JSON.parse(row.result);
+        if(response.status<200||response.status>=300){
+          this.sql.exec('DELETE FROM bridge_jobs WHERE id=?',id);
+          throw Error('Core rechazó el trabajo.');
+        }
+        return response.body;
+      }
+      await new Promise(resolve=>setTimeout(resolve,150));
     }
-    const linked=await this.storage.transaction(async txn=>{
-      const latest=await txn.get('paired-core');
-      if(latest?.issuedAt>proposal.issuedAt)return false;
-      await txn.put('paired-core',proposal);
-      return true;
+    throw Error('Core aún no confirmó el trabajo.');
+  }
+
+  async bridgeExchange(request) {
+    const raw=await request.text();
+    if(new TextEncoder().encode(raw).length>2000000)return fail('Respuesta demasiado grande.',413);
+    let input;
+    try{input=JSON.parse(raw);}catch{return fail('Solicitud inválida.',400);}
+    if(!input||!Array.isArray(input.results)||input.results.length>10||input.space!=='ctgc')return fail('Respuesta inválida.',400);
+    return this.storage.transactionSync(()=>{
+      for(const result of input.results){
+        if(!result||typeof result.id!=='string'||!Number.isInteger(result.status)||result.status<100||result.status>599||
+          !result.body||typeof result.body!=='object')return fail('Confirmación inválida.',400);
+        if(!this.sql.exec('SELECT id FROM bridge_jobs WHERE id=?',result.id).toArray().length)return fail('Trabajo desconocido.',409);
+      }
+      for(const result of input.results){
+        const row=this.sql.exec('SELECT result FROM bridge_jobs WHERE id=?',result.id).toArray()[0];
+        if(!row.result)this.sql.exec('UPDATE bridge_jobs SET result=? WHERE id=?',JSON.stringify({status:result.status,body:result.body}),result.id);
+      }
+      this.sql.exec('DELETE FROM bridge_jobs WHERE created<? AND result IS NOT NULL',Date.now()-86400000);
+      const tasks=this.sql.exec('SELECT id,payload FROM bridge_jobs WHERE result IS NULL AND lease<? ORDER BY created,id LIMIT 10',Date.now()).toArray();
+      for(const task of tasks)this.sql.exec('UPDATE bridge_jobs SET lease=? WHERE id=?',Date.now()+30000,task.id);
+      this.sql.exec('INSERT INTO bridge_meta VALUES (1,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen',Date.now());
+      return json({accepted:input.results.map(result=>result.id),tasks:tasks.map(task=>({id:task.id,...JSON.parse(task.payload)}))});
     });
-    return linked?json({paired:true}):fail('El vínculo recibido ya fue reemplazado.',409);
   }
 
   async fetch(request) {
     const url=new URL(request.url);
     const path=url.pathname;
-    if(path==='/api/demo/core/pair')return this.pairCore(request);
+    if(path==='/api/demo/core/bridge')return this.bridgeExchange(request);
     const practice=url.searchParams.get('scenario')==='practice';
     if(practice)this.sql.exec('INSERT OR IGNORE INTO practice_state VALUES (1,?)',crypto.randomUUID());
     const table = path.match(tableRoute);
