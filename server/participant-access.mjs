@@ -17,6 +17,10 @@ export function installParticipantAccess(sql) {
     invite TEXT UNIQUE, expires INTEGER NOT NULL, accepted INTEGER, revoked INTEGER,
     session TEXT UNIQUE, session_expires INTEGER
   );
+  CREATE TABLE IF NOT EXISTS participant_sessions (
+    digest TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES participant_grants(id),
+    expires INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS participant_audit (
     grant_id TEXT NOT NULL REFERENCES participant_grants(id),
     event TEXT NOT NULL, actor TEXT, occurred_at INTEGER NOT NULL
@@ -39,8 +43,17 @@ export function participantActive(sql,actor) {
 export async function findParticipant(sql,header) {
   if (!/^Bearer participant-[\da-f-]{72}$/.test(header)) return null;
   const digest = await fingerprint(header.slice(7));
-  const record = sql.exec(selectGrants+' WHERE g.session=? AND g.session_expires>?',digest,Date.now()).toArray()[0];
+  const now=Date.now();
+  const record = sql.exec(selectGrants+` WHERE (g.session=? AND g.session_expires>?)
+    OR g.id IN (SELECT grant_id FROM participant_sessions WHERE digest=? AND expires>?)`,digest,now,digest,now).toArray()[0];
   return active(sql,record) ? record : null;
+}
+
+export function participantIdentity(sql,world,actor) {
+  const contexts=sql.exec(selectGrants+' WHERE g.person=? AND g.accepted IS NOT NULL ORDER BY p.name,g.unit,g.role',actor.person).toArray()
+    .filter(grant=>active(sql,grant))
+    .map(({id,role,unit})=>({id,role,unit,name:world.entities[unit]?.name??unit}));
+  return {id:actor.person,name:actor.name,role:actor.role,unit:actor.unit,grant:actor.id,contexts};
 }
 
 function canGrant(world,presenter,actor,unit,role) {
@@ -51,6 +64,36 @@ function canGrant(world,presenter,actor,unit,role) {
   if (['cleaning','maintenance','security'].includes(role)&&!sites.length) return false;
   if (presenter) return true;
   return actor?.role==='manager' && containsOrganization(world.entities,unit,actor.unit) && (role!=='manager'||unit!==actor.unit);
+}
+
+function recordGrant(sql,world,id,event,actor,now) {
+  sql.exec('INSERT INTO participant_audit VALUES (?,?,?,?)',id,event,actor?.person??null,now);
+  const grant=sql.exec(selectGrants+' WHERE g.id=?',id).one();
+  const parent=grant.issuer?sql.exec(selectGrants+' WHERE g.id=?',grant.issuer).toArray()[0]:null;
+  const grantRef=key=>({namespace:'ctgc:grant',key});
+  const personRef=key=>({namespace:'ctgc:participant',key});
+  const orgRef=key=>({namespace:'ctgc:organization',key});
+  const lifecycle=item=>item.revoked?'Revocado':item.accepted?'Activo':'Invitado';
+  const grantEntity=item=>({
+    ...grantRef(item.id),type:'AccessGrant',attributes:{role:item.role},
+    state:{status:lifecycle(item),invitation_expires_at:new Date(item.expires).toISOString()}
+  });
+  const entities=[
+    {...personRef(grant.person),type:'Participant',attributes:{name:grant.name}},
+    grantEntity(grant),
+    {...orgRef(grant.unit),type:'Organization',attributes:{name:world.entities[grant.unit]?.name??grant.unit}}
+  ];
+  const relations=[
+    {source:grantRef(id),target:personRef(grant.person),type:'held_by'},
+    {source:grantRef(id),target:orgRef(grant.unit),type:'scoped_to'}
+  ];
+  if(parent){
+    entities.push(grantEntity(parent));
+    relations.push({source:grantRef(id),target:grantRef(parent.id),type:'delegated_by'});
+  }
+  const batch={request_id:crypto.randomUUID(),source:'ctgc-demo-access',evidence_kind:'asserted',
+    provenance:{event,participant:actor?.person??null,recorded_at:new Date(now).toISOString()},entities,relations};
+  sql.exec('INSERT INTO outbox(payload) VALUES (?)',JSON.stringify(batch));
 }
 
 export async function grantRequest(storage,world,request,path,presenter,actor) {
@@ -67,12 +110,13 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
       if (!active(sql,grant) || grant.accepted || grant.expires<=now) return invalid();
       sql.exec('UPDATE participant_grants SET accepted=?, invite=NULL, session=?, session_expires=? WHERE id=?',
         now,digest,now+7*day,grant.id);
-      sql.exec('INSERT INTO participant_audit VALUES (?,?,?,?)',grant.id,'accepted',grant.person,now);
+      recordGrant(sql,world,grant.id,'accepted',grant,now);
       return json({key,participant:{id:grant.person,name:grant.name,role:grant.role,unit:grant.unit}});
     });
   }
-  if (!presenter && actor?.role!=='manager') return denied();
+  if (!presenter && !actor) return denied();
   if (request.method==='GET') {
+    if (!presenter && actor.role!=='manager') return denied();
     const rows = sql.exec(selectGrants+' ORDER BY g.expires DESC').toArray();
     return json({grants:rows.filter(grant=>presenter||grant.issuer===actor.id).map(grant=>({
       ...grant, effective:active(sql,grant)
@@ -82,6 +126,37 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
   if (input.length>4096) return json({error:'La solicitud supera el tamaño admitido.'},413);
   let data;
   try { data=JSON.parse(input); } catch { return json({error:'Solicitud inválida.'},400); }
+  if (path.endsWith('/switch')) {
+    if (!actor||typeof data?.id!=='string') return denied();
+    const key='participant-'+crypto.randomUUID()+crypto.randomUUID();
+    const digest=await fingerprint(key);
+    return storage.transactionSync(()=>{
+      const target=sql.exec(selectGrants+' WHERE g.id=? AND g.person=? AND g.accepted IS NOT NULL',data.id,actor.person).toArray()[0];
+      if (!participantActive(sql,actor)||!active(sql,target)) return denied();
+      const now=Date.now();
+      sql.exec('DELETE FROM participant_sessions WHERE expires<=?',now);
+      sql.exec('INSERT INTO participant_sessions VALUES (?,?,?)',digest,target.id,now+7*day);
+      return json({key,participant:participantIdentity(sql,world,target)});
+    });
+  }
+  if (!presenter && actor.role!=='manager') return denied();
+  if (path.endsWith('/assign')) {
+    const {person,unit,role}=data??{};
+    if (typeof person!=='string'||typeof unit!=='string'||typeof role!=='string'||!canGrant(world,presenter,actor,unit,role)) return denied();
+    return storage.transactionSync(()=>{
+      if (!presenter&&!participantActive(sql,actor)) return denied();
+      const candidates=sql.exec(selectGrants+' WHERE g.person=? AND g.accepted IS NOT NULL',person).toArray();
+      if (!candidates.some(grant=>active(sql,grant)&&(presenter||grant.issuer===actor.id))) return denied();
+      if (candidates.some(grant=>grant.unit===unit&&grant.role===role&&active(sql,grant))) {
+        return json({error:'El participante ya tiene ese acceso.'},409);
+      }
+      const id=crypto.randomUUID(),now=Date.now();
+      sql.exec('INSERT INTO participant_grants(id,person,role,unit,issuer,expires,accepted) VALUES (?,?,?,?,?,?,?)',
+        id,person,role,unit,actor?.id??null,now+day,now);
+      recordGrant(sql,world,id,'assigned',actor,now);
+      return json({id},201);
+    });
+  }
   if (path.endsWith('/revoke')) {
     if (typeof data?.id!=='string') return denied();
     return storage.transactionSync(()=>{
@@ -90,7 +165,7 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
       if (!target.revoked) {
         const now=Date.now();
         sql.exec('UPDATE participant_grants SET revoked=?,invite=NULL,session=NULL WHERE id=?',now,target.id);
-        sql.exec('INSERT INTO participant_audit VALUES (?,?,?,?)',target.id,'revoked',actor?.person??null,now);
+        recordGrant(sql,world,target.id,'revoked',actor,now);
       }
       return json({revoked:true});
     });
@@ -107,7 +182,7 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
     sql.exec('INSERT INTO participant_people VALUES (?,?)',person,name);
     sql.exec('INSERT INTO participant_grants(id,person,role,unit,issuer,invite,expires) VALUES (?,?,?,?,?,?,?)',
       id,person,role,unit,actor?.id??null,digest,expires);
-    sql.exec('INSERT INTO participant_audit VALUES (?,?,?,?)',id,'invited',actor?.person??null,now);
+    recordGrant(sql,world,id,'invited',actor,now);
     return json({id,key,expires},201);
   });
 }

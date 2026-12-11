@@ -166,6 +166,23 @@ try {
   assert.equal((await changePrice(snackActor,'steak')).status,403);
   assert.equal((await changePrice(snackActor,'fruits','manager')).status,403);
   assert.equal((await changePrice(snackActor,'fruits')).status,200);
+  const secondGrant=await request('/api/demo/participants/assign',{method:'POST',headers,body:JSON.stringify({
+    person:snackActor.participant.id,unit:'restaurant-hoyo',role:'food'
+  })});
+  assert.equal(secondGrant.status,201);
+  const {id:secondScope}=await secondGrant.json();
+  assert.equal((await scopedRequest(snackActor,'/api/demo/participants/switch',{id:hoyo.id})).status,403);
+  const foodPage=await (await browser.newContext()).newPage();
+  await foodPage.goto(frontend);
+  await foodPage.getByLabel('Código de la demostración').fill(snackActor.key);
+  await foodPage.getByRole('button',{name:'Entrar',exact:true}).click();
+  await foodPage.getByLabel('Establecimiento').locator('option',{hasText:'Snack Bar de Tenis'}).waitFor({state:'attached'});
+  await foodPage.getByLabel('Ámbito activo').selectOption(secondScope);
+  await foodPage.getByLabel('Establecimiento').locator('option',{hasText:'Hoyo 19'}).waitFor({state:'attached'});
+  assert.deepEqual(await foodPage.getByLabel('Establecimiento').locator('option').allTextContents(),['Hoyo 19']);
+  assert.equal((await request('/api/demo/participants/revoke',{method:'POST',headers,body:JSON.stringify({id:secondScope})})).status,200);
+  await foodPage.getByLabel('Establecimiento').locator('option',{hasText:'Snack Bar de Tenis'}).waitFor({state:'attached'});
+
   assert.equal((await scopedRequest(manager,'/api/demo/participants/revoke',{id:hoyo.id})).status,200);
   await cookPage.getByLabel('Código de la demostración').waitFor();
   assert.equal((await scopedRequest(snackActor)).status,200);
@@ -279,7 +296,7 @@ try {
     assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');
     assert.ok((await (await request('/api/demo',{headers})).json()).corePending>0,'La cola conserva las operaciones pendientes.');
   }
-  for (let i=0;i<(testRetry?115:30);i++) {
+  for (let i=0;i<(testRetry?140:60);i++) {
     pending=(await (await request('/api/demo',{headers})).json()).corePending;
     if (pending===0) break;
     await delay(350);
@@ -292,6 +309,10 @@ try {
   assert.ok(delivered.some(b=>b.entities.some(e=>e.type==='Order'&&e.state.state==='Listo')));
   assert.ok(delivered.some(b=>b.relations.some(e=>e.type==='located_in'&&e.target.key==='tenis')));
   assert.ok(delivered.some(batch=>batch.provenance.action==='schedule'&&batch.provenance.participant===trainer.participant.id));
+  assert.ok(delivered.some(batch=>batch.source==='ctgc-demo-access'&&batch.provenance.event==='revoked'&&
+    batch.entities.some(entity=>entity.type==='AccessGrant'&&entity.key===secondScope&&entity.state.status==='Revocado')));
+  assert.ok(delivered.some(batch=>batch.source==='ctgc-demo-access'&&batch.relations.some(edge=>edge.type==='delegated_by')));
+
   assert.ok(delivered.some(batch=>batch.evidence_kind==='observation'&&batch.provenance.source==='cam-tenis'&&
     batch.provenance.confidence===0.91&&batch.provenance.simulated&&batch.entities.some(entity=>entity.key===observationId)));
   console.log('Delegación, revocación, observación espacial, inspección y cierre del matrimonio verificados.');

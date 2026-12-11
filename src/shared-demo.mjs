@@ -1,6 +1,7 @@
 const configured = import.meta.env.VITE_CTGC_WORKER_URL;
 export const connected = Boolean(configured) && new URLSearchParams(location.search).get('demo') !== 'local';
 const keyName = 'ctgc-demo-access';
+const principalKeyName = 'ctgc-principal-access';
 const tableFromHash = /^#mesa\/([a-zA-Z0-9-]{1,80})$/;
 export const guestTableId = connected ? location.hash.match(tableFromHash)?.[1] ?? '' : '';
 const guestStorage = 'ctgc-table-access:'+guestTableId;
@@ -18,6 +19,7 @@ export function hasDemoKey() {
 export function clearDemoKey() {
   key = '';
   sessionStorage.removeItem(keyName);
+  sessionStorage.removeItem(principalKeyName);
 }
 
 async function request(path,access,command) {
@@ -33,14 +35,20 @@ async function request(path,access,command) {
   return payload;
 }
 
+async function activate(access) {
+  const result = await request('/api/demo',access);
+  sessionStorage.setItem(keyName,access);
+  key = access;
+  return result;
+}
+
 export async function openDemo(access) {
   if (access.startsWith('invite-')) {
     const acceptance=await request('/api/demo/participants/accept',access,{});
     access=acceptance.key;
   }
-  const result = await request('/api/demo',access);
-  sessionStorage.setItem(keyName,access);
-  key = access;
+  const result=await activate(access);
+  sessionStorage.setItem(principalKeyName,access);
   return result;
 }
 
@@ -57,7 +65,14 @@ async function openTable() {
 }
 
 export async function readDemo() {
-  if (!guestTableId) return request('/api/demo',key);
+  if (!guestTableId) {
+    try { return await request('/api/demo',key); }
+    catch (error) {
+      const primary=sessionStorage.getItem(principalKeyName);
+      if (error.status!==401||!primary||primary===key) throw error;
+      return activate(primary);
+    }
+  }
   try {
     return await request('/api/demo',tableKey||await openTable());
   } catch (error) {
@@ -90,4 +105,14 @@ export function inviteParticipant(data) {
 
 export function revokeParticipant(id) {
   return request('/api/demo/participants/revoke',key,{id});
+}
+
+
+export function assignParticipant(data) {
+  return request('/api/demo/participants/assign',key,data);
+}
+
+export async function switchParticipant(id) {
+  const session=await request('/api/demo/participants/switch',key,{id});
+  return activate(session.key);
 }

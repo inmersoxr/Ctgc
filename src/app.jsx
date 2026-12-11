@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {Activity, ArrowDownRight, ArrowUpRight, Bell, Box, Building2, CalendarDays, Camera, ChevronRight, CircleHelp, ClipboardList, Clock3, Command, Flag, Home, LayoutGrid, Layers3, ListChecks, MapPin, Play, Radio, ShieldCheck, SlidersHorizontal, Users, Utensils, Wallet, Wrench, X} from 'lucide-react';
 import {blocked,dishAvailable,eventOutcome,isSocial,isSport,list,memberCard,money,participantsFor,roles} from './world.mjs';
 import {changes,read,reset,write} from './storage.mjs';
-import {clearDemoKey,connected,guestTableId,hasDemoKey,inviteParticipant,listParticipants,openDemo,readDemo,revokeParticipant,writeDemo} from './shared-demo.mjs';
+import {assignParticipant,clearDemoKey,connected,guestTableId,hasDemoKey,inviteParticipant,listParticipants,openDemo,readDemo,revokeParticipant,switchParticipant,writeDemo} from './shared-demo.mjs';
 import AppMenu from './AppMenu.jsx';
 import {familyFor} from './applications.mjs';
 import {participantRoles} from './participant-roles.mjs';
@@ -388,6 +388,13 @@ function ParticipantAccess({unit,participant}) {
       await refresh();
     }catch(error){setError(error.message);}
   }
+  async function assign(data) {
+    setError('');
+    try{
+      await assignParticipant({...data,unit:unit.id});
+      await refresh();
+    }catch(error){setError(error.message);}
+  }
   async function revoke(grant) {
     setError('');
     try{
@@ -396,13 +403,18 @@ function ParticipantAccess({unit,participant}) {
       await refresh();
     }catch(error){setError(error.message);}
   }
+  const assignable=new Map(grants.filter(grant=>grant.effective&&grant.accepted).map(grant=>[grant.person,grant.name]));
+  const profiles=participantRoles.filter(role=>role!=='manager'||participant?.unit!==unit.id).map(role=>[role,roles[role]]);
   return <section className="site-info" aria-label="Acceso del equipo">
     <h3>Acceso del equipo</h3>
     <Form label="Crear invitación de acceso" onSubmit={issue}>
       <Field name="name" label="Nombre del participante"/>
-      <Field name="role" label="Perfil autorizado" options={participantRoles
-        .filter(role=>role!=='manager'||participant?.unit!==unit.id).map(role=>[role,roles[role]])}/>
+      <Field name="role" label="Perfil autorizado" options={profiles}/>
     </Form>
+    {assignable.size>0&&<Form label="Asignar acceso adicional" onSubmit={assign}>
+      <Field name="person" label="Identidad existente" options={[...assignable]}/>
+      <Field name="role" label="Perfil adicional" options={profiles}/>
+    </Form>}
     {invitation&&<label className="field">Código de invitación<input readOnly value={invitation} onFocus={event=>event.target.select()}/></label>}
     {error&&<p role="alert">{error}</p>}
     <Rows data={grants.filter(grant=>grant.unit===unit.id)} empty="Todavía no hay accesos asignados."
@@ -472,8 +484,8 @@ function App(){
   const [participant,setParticipant]=useState(null);
   const [loginError,setLoginError]=useState('');
   const [pendingCore,setPendingCore]=useState(0);
-  const acceptShared=({world,corePending=0,sessionId,participant:identity})=>{
-    setW(previous=>!previous||world.revision>=previous.revision?world:previous);
+  const acceptShared=({world,corePending=0,sessionId,participant:identity},changedContext=false)=>{
+    setW(previous=>changedContext||!previous||world.revision>=previous.revision?world:previous);
     setPendingCore(corePending);
     if(identity){
       setParticipant(identity);
@@ -502,6 +514,21 @@ function App(){
     } catch(error) {
       setLoginError(error.status===401?error.message:'No se pudo abrir la demostración compartida. Intenta de nuevo.');
     } finally {
+      setBusy(false);
+    }
+  }
+  async function switchContext(id){
+    setBusy(true);
+    try{
+      const result=await switchParticipant(id);
+      setEntityStack([]);
+      select('');
+      setDialog('');
+      setMeal(null);
+      acceptShared(result,true);
+    }catch(error){
+      setToast(error.message);
+    }finally{
       setBusy(false);
     }
   }
@@ -546,7 +573,7 @@ function App(){
       if(!connected)changes.removeEventListener('message',sync);
       window.removeEventListener('focus',sync);
     };
-  },[signedIn]);
+  },[signedIn,participant?.grant]);
   useEffect(()=>{
     if(!w||connected)return;
     function followTable(){
@@ -602,7 +629,14 @@ function App(){
   if(!w)return <p role="status">{toast||'Abriendo Entity Intelligent Club…'}</p>;
   return <EntityContext.Provider value={showEntity}><MemberContext.Provider value={memberId}><div className="app">
     <header className="topbar"><div className="brand"><span className="logo"><Command size={25}/></span><div><b>Entity <span>Intelligent Club</span></b><small>CUENCA TENIS & GOLF CLUB</small></div></div>
-    {participant&&<button className="outline" onClick={signOut}>Cerrar sesión</button>}{!guestTableId&&!participant&&<div className="top-actions"><button className="outline presentation" aria-label="Presentación" onClick={()=>step(guide<0?0:-1)}><Play size={14}/> <span>Presentación</span></button><button className="app-launch-button" aria-haspopup="dialog" aria-expanded={menu} onClick={()=>setMenu(true)}><LayoutGrid size={17}/> Aplicaciones</button><button className="icon bell" aria-label="Actividad" onClick={()=>setDialog('activity')}><Bell size={18}/></button></div>}</header>
+    {participant&&<div className="top-actions">
+      {participant.contexts?.length>1&&<label className="field">Ámbito activo
+        <select value={participant.grant} disabled={busy} onChange={event=>switchContext(event.target.value)}>
+          {participant.contexts.map(scope=><option value={scope.id} key={scope.id}>{scope.name} · {roles[scope.role]}</option>)}
+        </select>
+      </label>}
+      <button className="outline" onClick={signOut}>Cerrar sesión</button>
+    </div>}{!guestTableId&&!participant&&<div className="top-actions"><button className="outline presentation" aria-label="Presentación" onClick={()=>step(guide<0?0:-1)}><Play size={14}/> <span>Presentación</span></button><button className="app-launch-button" aria-haspopup="dialog" aria-expanded={menu} onClick={()=>setMenu(true)}><LayoutGrid size={17}/> Aplicaciones</button><button className="icon bell" aria-label="Actividad" onClick={()=>setDialog('activity')}><Bell size={18}/></button></div>}</header>
     {!tableContext&&<aside className="sidebar"><span className="nav-label">{role==='member'?'MI CLUB':familyFor(role)?.name.toUpperCase()}</span><nav aria-label="Navegación de la aplicación">{navItems('nav')}</nav><div className="sidebar-bottom"><button className="nav" onClick={()=>setDialog('about')}><CircleHelp size={17}/> Acerca de la demo</button><small>POWERED BY ENTITY OS</small></div></aside>}
     <main className={tableContext?'table-workspace':undefined}>
       <div className="breadcrumb">CTGC <ChevronRight size={13}/> {role==='ops'?'Operaciones':roles[role]}{participant&&<><ChevronRight size={13}/> {w.entities[participant.unit]?.name} · {participant.name}</>}</div>
@@ -611,10 +645,10 @@ function App(){
       {role==='ops'&&<><nav className="tabs">{[['recinto','Vista del recinto'],['tareas','Tareas e incidencias']].map(([id,label])=><button key={id} className={opsTab===id?'selected':''} onClick={()=>setOpsTab(id)}>{label}</button>)}</nav>{opsTab==='recinto'?<Global {...{w,role,select,selected,run}} go={changeRole}/>:<TaskBoard {...{w,role,run}}/>}</>}
       {role==='member'&&tableContext&&<Food key={tableContext.id} {...{w,role,run,tableContext,tableSession}}/>}
       {role==='member'&&!tableContext&&<><div className="member-banner" style={{backgroundImage:'linear-gradient(90deg,#111a13e8,#111a1322),url('+import.meta.env.BASE_URL+'media/tennis.webp)'}}><div><small>CUENCA TENIS & GOLF CLUB</small><h2>{w.entities[memberId]?.name??'Socio'}</h2><p>Consulta tus reservas y servicios del club.</p></div><label className="field">Perfil del escenario<select aria-label="Perfil de socio de demostración" value={memberId} onChange={e=>{setMemberId(e.target.value);setMeal(null);setEntityStack([]);}}>{opts(list(w,'member')).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label></div><nav className="tabs">{[['agenda','Agenda'],['reservas','Reservas deportivas'],['social','Espacios sociales'],['carta','Gastronomía'],['familia','Carnet y familia'],['eventos','Eventos'],['3d','Recinto en 3D']].map(([id,label])=><button className={memberTab===id?'selected':''} key={id} onClick={()=>{setMeal(null);setMemberTab(id);}}>{label}</button>)}</nav>{memberTab==='agenda'&&<FamilyAgenda {...{w,run}} onDining={e=>{setMeal(e);setMemberTab('carta');}}/>}{memberTab==='reservas'&&<><Booking key={'sports-'+memberId} {...{w,run}} personal/><SportsActivities {...{w,role,run}}/></>}{memberTab==='social'&&<Booking key={'social-'+memberId} {...{w,run}} area="social" personal/>}{memberTab==='carta'&&<Food key={meal?.id||memberId} {...{w,role,run}} dining={meal}/>}{memberTab==='familia'&&<div className="work-grid"><Records w={w} type="member" title="Carnet digital" filter={e=>participantsFor(w,memberId).some(person=>person.id===e.id)}/><Invite {...{w,run}} personal/><Records w={w} type="agreement" title="Convenios"/></div>}{memberTab==='eventos'&&<><WeddingDesk {...{w,role,run}}/><Records w={w} type="event" title="Eventos del club"/></>}{memberTab==='3d'&&<Global {...{w,role,select,selected,run}} go={changeRole} spatialOnly/>}</>}
-      {role==='sports'&&<><Booking {...{w,run}}/><SportsActivities {...{w,role,run}}/><Records w={w} type="tee" title="Salidas de golf"/></>}
-      {['food','waiter','kitchen','pos'].includes(role)&&<Food key={role} {...{w,role,run}}/>}
-      {role==='security'&&<Security {...{w,run,selected,select,participant}} go={changeRole}/>}
-      {['manager','membership','finance','hr','purchase','events','cleaning','maintenance'].includes(role)&&<Management {...{w,role,run,participant}}/>}{role==='events'&&<><WeddingDesk {...{w,role,run}}/><Booking {...{w,run}} area="social"/></>}
+      {role==='sports'&&<><Booking key={participant?.grant??role} {...{w,run}}/><SportsActivities {...{w,role,run}}/><Records w={w} type="tee" title="Salidas de golf"/></>}
+      {['food','waiter','kitchen','pos'].includes(role)&&<Food key={participant?.grant??role} {...{w,role,run}}/>}
+      {role==='security'&&<Security key={participant?.grant??role} {...{w,run,selected,select,participant}} go={changeRole}/>}
+      {['manager','membership','finance','hr','purchase','events','cleaning','maintenance'].includes(role)&&<Management key={participant?.grant??role} {...{w,role,run,participant}}/>}{role==='events'&&<><WeddingDesk {...{w,role,run}}/><Booking {...{w,run}} area="social"/></>}
       <footer>Entity Intelligent Club <span>Modelo referencial · datos simulados</span></footer>
     </main>
     {!tableContext&&<nav className="mobile-dock" aria-label="Menú de la aplicación" style={{'--dock-columns':navigation.length+1}}>

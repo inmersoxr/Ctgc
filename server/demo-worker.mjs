@@ -3,7 +3,7 @@ import {apply,roles,seed} from '../src/world.mjs';
 import {addOrganizationSeed} from '../src/organization.mjs';
 import {coreClient} from './entity-core.mjs';
 import {operationBatch} from './demo-projection.mjs';
-import {findParticipant,grantRequest,installParticipantAccess,participantActive,participantCanAct,participantWorld} from './participant-access.mjs';
+import {findParticipant,grantRequest,installParticipantAccess,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
 import {findTableAccess,installTableAccess,issueTableAccess,tableCanAct,tableRoute,tableWorld} from './table-access.mjs';
 
 const json = (value,status=200) => Response.json(value,{status});
@@ -41,7 +41,7 @@ async function route(request,env) {
   if (origin && origin !== env.CTGC_FRONTEND_ORIGIN) return fail('Origen no autorizado.',403);
   const path = new URL(request.url).pathname;
   const table = tableRoute.test(path);
-  const participant = /^\/api\/demo\/participants(?:\/(?:invite|accept|revoke))?$/.test(path);
+  const participant = /^\/api\/demo\/participants(?:\/(?:invite|accept|revoke|assign|switch))?$/.test(path);
   if (!table && !participant && !['/api/demo','/api/demo/actions','/api/demo/core'].includes(path)) return fail('Ruta inexistente.',404);
   if (request.method === 'OPTIONS') return new Response(null,{status:204});
   const method = table || path.endsWith('/actions') || (participant && !path.endsWith('/participants')) ? 'POST' : 'GET';
@@ -77,25 +77,32 @@ export class ClubDemo extends DurableObject {
   state(session,actor) {
     const {operations,...world} = this.snapshot();
     if (session) return json({world:tableWorld(world,session),sessionId:session.id});
-    if (actor) {
-      const {person,name,role,unit}=actor;
-      return json({world:participantWorld(world,actor),participant:{id:person,name,role,unit}});
-    }
+    if (actor) return json({world:participantWorld(world,actor),participant:participantIdentity(this.sql,world,actor)});
     const {count} = this.sql.exec('SELECT count(*) AS count FROM outbox').one();
     return json({world,corePending:count});
+  }
+
+  async scheduleOutbox() {
+    if (await this.storage.getAlarm() === null) await this.storage.setAlarm(Date.now()+3000);
   }
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
     const table = path.match(tableRoute);
     if (table) return issueTableAccess(this.storage,this.snapshot(),table[1],request);
-    if (path==='/api/demo/participants/accept') return grantRequest(this.storage,this.snapshot(),request,path,false,null);
+    if (path==='/api/demo/participants/accept') {
+      if (/^Bearer invite-[\da-f-]{72}$/.test(request.headers.get('Authorization')??'')) await this.scheduleOutbox();
+      return grantRequest(this.storage,this.snapshot(),request,path,false,null);
+    }
     const presenter = await authorized(request,this.env);
     const header = request.headers.get('Authorization')??'';
     const session = presenter ? null : await findTableAccess(this.sql,header);
     const participant = presenter || session ? null : await findParticipant(this.sql,header);
     if (!presenter && !session && !participant) return fail('Ingresa el código de acceso de la demostración.',401);
-    if (path.startsWith('/api/demo/participants')) return grantRequest(this.storage,this.snapshot(),request,path,presenter,participant);
+    if (path.startsWith('/api/demo/participants')) {
+      if ((presenter||participant?.role==='manager')&&request.method==='POST'&&!path.endsWith('/switch')) await this.scheduleOutbox();
+      return grantRequest(this.storage,this.snapshot(),request,path,presenter,participant);
+    }
     if (path === '/api/demo/core') {
       if (!presenter) return fail('Esta consulta está reservada para la administración.',403);
       try {
@@ -123,7 +130,7 @@ export class ClubDemo extends DurableObject {
       : tableId ? {tableId,tableSession} : {memberId};
     const normalized = JSON.stringify({role,action,data,actor});
     // Schedule before the transaction. An alarm never sees uncommitted SQLite writes.
-    if (await this.storage.getAlarm() === null) await this.storage.setAlarm(Date.now()+3000);
+    await this.scheduleOutbox();
     return this.storage.transactionSync(()=>{
       if (participant && !participantActive(this.sql,participant)) return fail('El acceso fue revocado.',401);
       const previous = this.sql.exec('SELECT command FROM actions WHERE id=?',id).toArray()[0];
@@ -145,7 +152,7 @@ export class ClubDemo extends DurableObject {
       if (batch.entities.length>500 || batch.relations.length>1000) return fail('La operación excede el tamaño admitido por Core.',409);
       this.sql.exec('INSERT INTO actions VALUES (?,?)',id,normalized);
       this.sql.exec('INSERT INTO world VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',JSON.stringify(after));
-      this.sql.exec('INSERT INTO outbox VALUES (?,?)',after.revision,JSON.stringify(batch));
+      this.sql.exec('INSERT INTO outbox(payload) VALUES (?)',JSON.stringify(batch));
       return this.state(session,participant);
     });
   }
