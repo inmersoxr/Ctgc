@@ -1,5 +1,6 @@
 import {addOrganizationSeed,entityWithinOrganization} from './organization.mjs';
 import {addRestaurantCatalog} from './restaurant-catalog.mjs';
+import {assetProcedures} from './asset-procedures.mjs';
 import sites from './sites.json' with { type: 'json' };
 
 export const roles = {
@@ -113,7 +114,7 @@ const gates = {
   reserve:['member','sports','events'], tee:['member'], teeReply:['member'], dining:['member'], cancelAgenda:['member'], checkInDining:['member','waiter'], cancel:['member','sports','events'], reschedule:['member','sports','events'], schedule:['sports'], enroll:['member'], attend:['sports'],
   invite:['member','membership'], access:['security'], order:['member','waiter'], table:['waiter'],
   modify:['waiter'], service:['member'], serve:['waiter'], releaseOrder:['kitchen'], prepare:['kitchen'], ready:['kitchen'], deliver:['waiter'], pay:['pos'], close:['pos','finance'],
-  purchase:['purchase'], receive:['purchase'], approvePurchase:['finance','manager'], transferStock:['purchase'], supplier:['purchase'], task:['maintenance','ops','cleaning'],
+  purchase:['purchase'], receive:['purchase'], approvePurchase:['finance','manager'], transferStock:['purchase'], supplier:['purchase'], task:['maintenance','ops','cleaning'], serviceAsset:['maintenance'],
   advance:['maintenance','ops','cleaning','security','food','finance','purchase','hr','events'], assign:['hr','ops'], eventClose:['events'], catering:['food'], settle:['finance'], dues:['membership'], observe:['security','ops'], confirm:['security','ops'], event:['events'], weddingRequest:['member'], quoteWedding:['events'], acceptWedding:['member'],
   staff:['hr'], scheduleShift:['hr'], payroll:['hr'], member:['membership'], journal:['finance'], budget:['manager'], newUnit:['manager'], menu:['food'], document:['manager'], tablePay:['member'], previewDish:['member'], pauseDish:['food'], review:['member'], requestBill:['member']
 };
@@ -447,6 +448,21 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     check(!subject.asset||w.entities[subject.asset].site===site.id,'El activo no pertenece a la instalación seleccionada.');
     if(subject.blocking)flagBookings(site.id,subject);
   }
+  if(action==='serviceAsset'){
+    const asset=get(data.id,'asset');
+    check(assetProcedures(asset).includes(data.procedure),'Selecciona un procedimiento para este activo.');
+    check(['Conforme','Requiere revisión'].includes(data.result),'Selecciona el resultado de la revisión.');
+    const note=String(data.note??'').trim();
+    check(note.length<=120,'La nota admite hasta 120 caracteres.');
+    subject=add('assetLog',data.procedure,{asset:asset.id,site:asset.site,result:data.result,note,at:now});
+    asset.lastService=now;
+    if(data.result==='Requiere revisión'){
+      asset.state='En revisión';
+      const task=add('task','Revisar · '+asset.name,{site:asset.site,asset:asset.id,source:subject.id,
+        department:'Mantenimiento',state:'Pendiente',blocking:Boolean(data.blocking)});
+      if(task.blocking)flagBookings(asset.site,task);
+    }
+  }
   if(action==='advance'){
     subject=get(data.id,'task');
     check(role==='ops'||({cleaning:'Limpieza',maintenance:'Mantenimiento',security:'Seguridad',food:'Gastronomía',finance:'Contabilidad',purchase:'Compras',hr:'Recursos humanos',events:'Eventos'})[role]===subject.department,'Tarea de otro departamento.');
@@ -469,7 +485,12 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     }
     subject.state=next;
     if(next==='Cerrada'&&subject.observation)get(subject.observation,'observation').state='Resuelta';
-    if(next==='Cerrada')restoreBookings(subject.site);
+    if(next==='Cerrada'){
+      if(subject.asset&&!list(w,'task').some(task=>task.asset===subject.asset&&task.state!=='Cerrada')){
+        get(subject.asset,'asset').state='Operativo';
+      }
+      restoreBookings(subject.site);
+    }
   }
   if(action==='observe'){
     const source=w.entities[data.camera];check(['camera','sensor'].includes(source?.type),'Fuente no disponible.');
@@ -578,7 +599,7 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
     const person=get(data.id,'member');
     const amount=qty(data.amount,100000)*100;
     person.balance+=amount;
-    subject=add('entry','Cuota · '+person.name,{amount,account:'Por cobrar',method:'Cuota simulada',member:person.id});
+    subject=add('entry','Cuota · '+person.name,{amount,account:'Por cobrar',method:'Cuota simulada',member:person.id,unit:'community'});
   }
   if(action==='scheduleShift'){
     const person=get(data.staff,'staff'),site=get(data.site,'site');

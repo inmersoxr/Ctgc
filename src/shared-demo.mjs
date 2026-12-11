@@ -1,10 +1,12 @@
 const configured = import.meta.env.VITE_CTGC_WORKER_URL;
 export const connected = Boolean(configured) && new URLSearchParams(location.search).get('demo') !== 'local';
-const keyName = 'ctgc-demo-access';
-const principalKeyName = 'ctgc-principal-access';
+export const practice=connected&&new URLSearchParams(location.search).get('scenario')==='practice';
+const suffix=practice?':practice':'';
+const keyName='ctgc-demo-access'+suffix;
+const principalKeyName='ctgc-principal-access'+suffix;
 const tableFromHash = /^#mesa\/([a-zA-Z0-9-]{1,80})$/;
 export const guestTableId = connected ? location.hash.match(tableFromHash)?.[1] ?? '' : '';
-const guestStorage = 'ctgc-table-access:'+guestTableId;
+const guestStorage = 'ctgc-table-access:'+guestTableId+suffix;
 let tableKey = guestTableId ? sessionStorage.getItem(guestStorage) ?? '' : '';
 let opening;
 if (connected) window.addEventListener('hashchange',()=>{
@@ -25,7 +27,9 @@ export function clearDemoKey() {
 async function request(path,access,command) {
   const headers = access ? {Authorization:'Bearer '+access} : {};
   if (command) headers['Content-Type'] = 'application/json';
-  const response = await fetch(new URL(path,configured),{
+  const url=new URL(path,configured);
+  if(practice)url.searchParams.set('scenario','practice');
+  const response = await fetch(url,{
     method:command?'POST':'GET',
     headers,body:command?JSON.stringify(command):undefined,
     cache:'no-store',redirect:'error',signal:AbortSignal.timeout(9000)
@@ -83,9 +87,9 @@ export async function readDemo() {
   }
 }
 
-export async function writeDemo(role,action,data,context) {
+export async function writeDemo(role,action,data,context,generation) {
   const id = crypto.randomUUID();
-  const command = {id,role,action,data,context};
+  const command = {id,role,action,data,context,generation};
   try {
     return await request('/api/demo/actions',guestTableId?tableKey:key,command);
   } catch (error) {
@@ -115,4 +119,16 @@ export function assignParticipant(data) {
 export async function switchParticipant(id) {
   const session=await request('/api/demo/participants/switch',key,{id});
   return activate(session.key);
+}
+
+export function chooseScenario(usePractice) {
+  const url=new URL(location.href);
+  if(usePractice)url.searchParams.set('scenario','practice');
+  else url.searchParams.delete('scenario');
+  if(key)sessionStorage.setItem('ctgc-demo-access'+(usePractice?':practice':''),key);
+  location.assign(url);
+}
+
+export function restorePractice(world) {
+  return request('/api/demo/reset',key,{generation:world.generation,revision:world.revision});
 }

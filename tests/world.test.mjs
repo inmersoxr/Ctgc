@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {financialResults} from '../src/financial-report.mjs';
 import {apply,blocked,dishAvailable,eventOutcome,list,operationalSchedule,seed,stockAt,stockAvailable} from '../src/world.mjs';
 
 const now='2026-12-10T14:00:00Z';
@@ -266,4 +267,36 @@ test('approved supplies move to one venue and retain a traceable allocation',()=
   assert.equal(stockAvailable(w,shelf.id),0);
   assert.equal(stockAvailable(w,'fruit'),2);
   assert.throws(()=>apply(w,'purchase','transferStock',{stock:shelf.id,site:'hoyo',qty:1},'duplicate-allocation',now),/libres/);
+});
+
+
+test('asset care keeps procedure evidence and reopens the venue after inspection',()=>{
+  let w=seed();
+  const field={id:'asset2',procedure:'Probar aspersor',result:'Requiere revisión',note:'Presión irregular',blocking:true};
+  assert.throws(()=>apply(w,'maintenance','serviceAsset',{...field,procedure:'Revisar casco'},'wrong-care',now),/procedimiento/);
+  w=apply(w,'maintenance','serviceAsset',field,'irrigation-care',now);
+  assert.equal(w.entities['assetLog-irrigation-care'].note,'Presión irregular');
+  assert.equal(w.entities.asset2.state,'En revisión');
+  assert.equal(blocked(w,'golf'),true);
+  for(const stage of ['start','inspect','close'])w=apply(w,'maintenance','advance',{id:'task-irrigation-care'},stage,now);
+  assert.equal(w.entities.asset2.state,'Operativo');
+  assert.equal(blocked(w,'golf'),false);
+});
+
+
+test('unit results count consumption and sale once after settling receivables',()=>{
+  let w=apply(seed(),'member','order',{table:'mesa',lines:[{id:'steak',qty:1}]},'unit-order',now);
+  const id='order-unit-order',line='0';
+  w=apply(w,'kitchen','prepare',{id,line},'unit-prepare',now);
+  w=apply(w,'kitchen','ready',{id,line},'unit-ready',now);
+  w=apply(w,'waiter','deliver',{id},'unit-deliver',now);
+  w=apply(w,'pos','pay',{id,method:'Membresía'},'unit-pay',now);
+  const find=world=>financialResults(world.entities).find(result=>result.unit==='restaurant-hoyo');
+  assert.equal(find(w).revenue,1890);
+  assert.equal(find(w).receivable,1890);
+  assert.equal(find(w).materials,610);
+  w=apply(w,'finance','settle',{id:'entry-unit-pay'},'unit-settle',now);
+  assert.equal(find(w).revenue,1890);
+  assert.equal(find(w).receivable,0);
+  assert.equal(find(w).balance,1280);
 });

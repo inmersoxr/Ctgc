@@ -4,6 +4,7 @@ import {addOrganizationSeed} from '../src/organization.mjs';
 import {addRestaurantCatalog} from '../src/restaurant-catalog.mjs';
 import {coreClient} from './entity-core.mjs';
 import {operationBatch} from './demo-projection.mjs';
+import {queueProjection} from './queue-projection.mjs';
 import {findParticipant,grantRequest,installParticipantAccess,participantActive,participantCanAct,participantIdentity,participantWorld} from './participant-access.mjs';
 import {findTableAccess,installTableAccess,issueTableAccess,tableCanAct,tableRoute,tableWorld} from './table-access.mjs';
 
@@ -40,15 +41,17 @@ export default {
 async function route(request,env) {
   const origin = request.headers.get('Origin');
   if (origin && origin !== env.CTGC_FRONTEND_ORIGIN) return fail('Origen no autorizado.',403);
-  const path = new URL(request.url).pathname;
+  const url=new URL(request.url);
+  const path=url.pathname;
+  const practice=url.searchParams.get('scenario')==='practice';
   const table = tableRoute.test(path);
   const participant = /^\/api\/demo\/participants(?:\/(?:invite|accept|revoke|assign|switch))?$/.test(path);
-  if (!table && !participant && !['/api/demo','/api/demo/actions','/api/demo/core'].includes(path)) return fail('Ruta inexistente.',404);
+  if (!table && !participant && !['/api/demo','/api/demo/actions','/api/demo/core','/api/demo/reset'].includes(path)) return fail('Ruta inexistente.',404);
   if (request.method === 'OPTIONS') return new Response(null,{status:204});
-  const method = table || path.endsWith('/actions') || (participant && !path.endsWith('/participants')) ? 'POST' : 'GET';
+  const method = table || path.endsWith('/reset') || path.endsWith('/actions') || (participant && !path.endsWith('/participants')) ? 'POST' : 'GET';
   if (request.method !== method) return fail('Método no permitido.',405);
   try {
-    return await env.CTGC.getByName('ctgc-demo').fetch(request);
+    return await env.CTGC.getByName(practice?'ctgc-practice':'ctgc-demo').fetch(request);
   } catch {
     return fail('El servicio de demostración no está disponible.',503);
   }
@@ -62,24 +65,28 @@ export class ClubDemo extends DurableObject {
     this.env = env;
     this.sql.exec(`CREATE TABLE IF NOT EXISTS world (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, command TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS practice_state (id INTEGER PRIMARY KEY, generation TEXT NOT NULL);`);
     installTableAccess(this.sql);
     installParticipantAccess(this.sql);
   }
 
   snapshot() {
     const saved = this.sql.exec('SELECT payload FROM world WHERE id=1').toArray()[0];
-    if (!saved) return seed();
-    const world=JSON.parse(saved.payload);
-    addOrganizationSeed(world.entities);
-    addRestaurantCatalog(world.entities);
+    const world=saved?JSON.parse(saved.payload):seed();
+    if(saved){
+      addOrganizationSeed(world.entities);
+      addRestaurantCatalog(world.entities);
+    }
+    const practice=this.sql.exec('SELECT generation FROM practice_state WHERE id=1').toArray()[0];
+    if(practice)world.generation=practice.generation;
     return world;
   }
 
   state(session,actor) {
     const {operations,...world} = this.snapshot();
-    if (session) return json({world:tableWorld(world,session),sessionId:session.id});
-    if (actor) return json({world:participantWorld(world,actor),participant:participantIdentity(this.sql,world,actor)});
+    if (session) return json({world:{...tableWorld(world,session),generation:world.generation},sessionId:session.id});
+    if (actor) return json({world:{...participantWorld(world,actor),generation:world.generation},participant:participantIdentity(this.sql,world,actor)});
     const {count} = this.sql.exec('SELECT count(*) AS count FROM outbox').one();
     return json({world,corePending:count});
   }
@@ -88,8 +95,29 @@ export class ClubDemo extends DurableObject {
     if (await this.storage.getAlarm() === null) await this.storage.setAlarm(Date.now()+3000);
   }
 
+  async resetPractice(request,presenter,practice) {
+    if(!presenter||!practice)return fail('La restauración solo se autoriza en el escenario de prueba.',403);
+    const data=await request.json().catch(()=>null);
+    if(!data||typeof data.generation!=='string'||!Number.isSafeInteger(data.revision)){
+      return fail('Confirma la versión del escenario de prueba antes de restaurarlo.',400);
+    }
+    return this.storage.transactionSync(()=>{
+      const current=this.snapshot();
+      if(data.generation!==current.generation||data.revision!==current.revision){
+        return fail('El escenario cambió. Revisa la versión actual antes de restaurar.',409);
+      }
+      this.sql.exec('UPDATE practice_state SET generation=? WHERE id=1',crypto.randomUUID());
+      this.sql.exec('DELETE FROM world WHERE id=1');
+      this.sql.exec('DELETE FROM actions');
+      return this.state(null,null);
+    });
+  }
+
   async fetch(request) {
-    const path = new URL(request.url).pathname;
+    const url=new URL(request.url);
+    const path=url.pathname;
+    const practice=url.searchParams.get('scenario')==='practice';
+    if(practice)this.sql.exec('INSERT OR IGNORE INTO practice_state VALUES (1,?)',crypto.randomUUID());
     const table = path.match(tableRoute);
     if (table) return issueTableAccess(this.storage,this.snapshot(),table[1],request);
     if (path==='/api/demo/participants/accept') {
@@ -104,6 +132,8 @@ export class ClubDemo extends DurableObject {
     if (participant?.role==='member'&&this.snapshot().entities[participant.member]?.state!=='Activa') {
       return fail('La membresía no tiene acceso activo.',401);
     }
+    if (participant&&!this.snapshot().entities[participant.unit]) return fail('El ámbito ya no existe en este escenario.',401);
+    if(path==='/api/demo/reset')return this.resetPractice(request,presenter,practice);
     if (path.startsWith('/api/demo/participants')) {
       if ((presenter||participant?.role==='manager')&&request.method==='POST'&&!path.endsWith('/switch')) await this.scheduleOutbox();
       return grantRequest(this.storage,this.snapshot(),request,path,presenter,participant);
@@ -122,7 +152,7 @@ export class ClubDemo extends DurableObject {
     if (encoder.encode(input).length > 16384) return fail('Operación demasiado grande.',413);
     let command;
     try { command = JSON.parse(input); } catch { return fail('Operación mal formada.',400); }
-    const {id,role,action,data,context} = command ?? {};
+    const {id,role,action,data,context,generation} = command ?? {};
     if (typeof id !== 'string' || !uuid.test(id) || typeof role !== 'string' || !Object.hasOwn(roles,role) ||
         typeof action !== 'string' || !/^[A-Za-z]{1,30}$/.test(action) ||
         !data || typeof data !== 'object' || Array.isArray(data)) {
@@ -137,10 +167,11 @@ export class ClubDemo extends DurableObject {
     // Schedule before the transaction. An alarm never sees uncommitted SQLite writes.
     await this.scheduleOutbox();
     return this.storage.transactionSync(()=>{
+      const before = this.snapshot();
+      if (practice&&generation!==before.generation) return fail('El escenario de prueba cambió. Vuelve a cargar los datos.',409);
       if (participant && !participantActive(this.sql,participant)) return fail('El acceso fue revocado.',401);
       const previous = this.sql.exec('SELECT command FROM actions WHERE id=?',id).toArray()[0];
       if (previous) return previous.command === normalized ? this.state(session,participant) : fail('Operación repetida con otros datos.',409);
-      const before = this.snapshot();
       if (participant && !participantCanAct(before,participant,role,action,data)) return fail('Esta identidad no tiene autorización para esta unidad.',403);
       if (session && !tableCanAct(before,session,action,data)) return fail('La sesión solo autoriza operaciones de esta mesa.',403);
       if (role==='member' && (actor.tableId
@@ -157,7 +188,7 @@ export class ClubDemo extends DurableObject {
       if (batch.entities.length>500 || batch.relations.length>1000) return fail('La operación excede el tamaño admitido por Core.',409);
       this.sql.exec('INSERT INTO actions VALUES (?,?)',id,normalized);
       this.sql.exec('INSERT INTO world VALUES (1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',JSON.stringify(after));
-      this.sql.exec('INSERT INTO outbox(payload) VALUES (?)',JSON.stringify(batch));
+      queueProjection(this.sql,batch,before.generation);
       return this.state(session,participant);
     });
   }

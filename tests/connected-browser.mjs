@@ -99,7 +99,7 @@ try {
   const previewDish=page.getByRole('dialog',{name:'Empanadas de queso',exact:true});
   await previewDish.getByRole('button',{name:'Ver con mi cámara',exact:true}).click();
   await previewDish.getByRole('button',{name:'Cerrar cámara',exact:true}).waitFor();
-  await previewDish.getByRole('button',{name:'Cerrar vista previa',exact:true}).click();
+  await previewDish.getByRole('button',{name:'Cerrar vista de plato',exact:true}).click();
   await page.getByLabel('Categoría de la carta').selectOption('');
   await page.locator('.menu article').filter({has:page.getByRole('heading',{name:'Lomo del Hoyo 19',exact:true})})
     .getByRole('button',{name:'Agregar al pedido',exact:true}).click();
@@ -244,7 +244,13 @@ try {
     site:'salon',name:'Matrimonio de prueba',start:'2027-07-15T19:30:00-05:00',duration:240,guests:120
   },member);
   const requestId=wedding.events[0].subject;
-  await perform('events','quoteWedding',{id:requestId,budget:1500,contract:'CTGC-DEMO',catering:'Cena',dish:'fruits2',servings:8});
+  const venueStaff=await scopedActor('Coordinación de Eventos','events-team','events');
+  assert.equal((await scopedAction(venueStaff,'events','quoteWedding',{
+    id:requestId,budget:1500,contract:'CTGC-DEMO',catering:'Cena',dish:'fruits2',servings:8
+  })).status,200);
+  assert.equal((await scopedAction(venueStaff,'events','reserve',{
+    site:'tenis',start:'2027-07-15T19:30:00-05:00',duration:60,guests:2
+  })).status,403);
   const contracted=await perform('member','acceptWedding',{id:requestId},member);
   const eventId=contracted.events[0].subject;
   const eventRecords=Object.values(contracted.entities).filter(entity=>entity.event===eventId);
@@ -270,7 +276,9 @@ try {
     if(role==='hr')await perform('hr','assign',{id:task.id,staff:'e2'});
     for(let step=0;step<3;step++)await perform(role,'advance',{id:task.id});
   }
-  const eventClosed=await perform('events','eventClose',{id:eventId});
+  const closure=await scopedAction(venueStaff,'events','eventClose',{id:eventId});
+  assert.equal(closure.status,200);
+  const eventClosed=(await closure.json()).world;
   assert.equal(eventClosed.entities[eventId].state,'Cerrado');
   const eventReservation=eventRecords.find(entity=>entity.type==='reservation');
   assert.equal(eventClosed.entities[eventReservation.id].state,'Completada');
@@ -349,6 +357,17 @@ try {
   await memberPage.getByRole('button',{name:'Entrar',exact:true}).click();
   await memberPage.getByRole('heading',{name:'Juan Salazar',exact:true}).waitFor();
   assert.equal(await memberPage.getByLabel('Perfil de socio de demostración').count(),0);
+  const frontDesk=await scopedActor('Membresías','community','membership');
+  const roster=(await (await scopedRequest(frontDesk)).json()).world;
+  assert.ok(roster.entities.m1);
+  assert.equal(roster.entities['cam-tenis'],undefined);
+  assert.equal((await scopedAction(frontDesk,'membership','dues',{id:'m1',amount:22})).status,200);
+  const control=await scopedActor('Operaciones de Tenis','tennis-team','ops');
+  const area=(await (await scopedRequest(control)).json()).world;
+  assert.ok(area.entities.tenis);
+  for(const id of ['piscina','cam-tenis','m1'])assert.equal(area.entities[id],undefined);
+  assert.equal((await scopedAction(control,'ops','task',{name:'Inspección de cancha',site:'tenis'})).status,200);
+  assert.equal((await scopedAction(control,'ops','task',{name:'Fuera de ámbito',site:'piscina'})).status,403);
   const shiftRequest={name:'Turno en Tenis',staff:'coach-tenis',site:'tenis',
     start:'2027-07-18T08:00:00-05:00',duration:240};
   const shifts=await Promise.all([scopedAction(personnel,'hr','scheduleShift',shiftRequest),
@@ -364,17 +383,50 @@ try {
   assert.equal(transferred.entities[relocation.targetStock].site,'snack');
   assert.equal(transferred.entities[relocation.targetStock].qty,4);
   assert.equal(transferred.entities.fruit.qty,2);
-  let pending = -1;
+  const ridingCare=await scopedActor('Cuidado de Establos','riding-team','maintenance');
+  const riding=(await (await scopedRequest(ridingCare)).json()).world;
+  assert.ok(riding.entities.establos);
+  assert.ok(riding.entities.horse1);
+  assert.equal(riding.entities.asset2,undefined);
+  assert.equal((await scopedAction(ridingCare,'maintenance','serviceAsset',{
+    id:'horse1',procedure:'Registrar alimentación y agua',result:'Conforme',note:'Jornada de prueba'
+  })).status,200);
+  assert.equal((await scopedAction(ridingCare,'maintenance','serviceAsset',{
+    id:'asset2',procedure:'Probar aspersor',result:'Conforme'
+  })).status,403);
+  const exercisePath='/api/demo?scenario=practice';
+  const readExercise=async()=>(await (await request(exercisePath,{headers})).json()).world;
+  const initialExercise=await readExercise();
+  assert.equal(initialExercise.revision,0);
+  assert.ok(initialExercise.generation);
+  const practiceData={id:randomUUID(),role:'maintenance',action:'task',generation:initialExercise.generation,
+    data:{name:'Práctica de restauración',site:'tenis'}};
+  const practiceChange=()=>request('/api/demo/actions?scenario=practice',{method:'POST',headers,body:JSON.stringify(practiceData)});
+  assert.equal((await practiceChange()).status,200);
+  const changed=await readExercise();
+  const restoreBody=JSON.stringify({generation:changed.generation,revision:changed.revision});
+  assert.equal((await request('/api/demo/reset',{method:'POST',headers,body:restoreBody})).status,403);
+  assert.equal((await request('/api/demo/reset?scenario=practice',{method:'POST',body:restoreBody})).status,401);
+  const restored=await request('/api/demo/reset?scenario=practice',{method:'POST',headers,body:restoreBody});
+  assert.equal(restored.status,200);
+  const restoredWorld=(await restored.json()).world;
+  assert.notEqual(restoredWorld.generation,initialExercise.generation);
+  assert.equal(restoredWorld.revision,0);
+  assert.equal((await practiceChange()).status,409);
+  assert.equal((await (await request('/api/demo',{headers})).json()).world.entities[changed.events[0].subject],undefined);
+  let pending = -1, exercisePending=-1;
   if(testRetry){
     assert.ok(failedBatch,'El Core de prueba rechazó el primer envío.');
     assert.ok((await (await request('/api/demo',{headers})).json()).corePending>0,'La cola conserva las operaciones pendientes.');
   }
   for (let i=0;i<(testRetry?140:60);i++) {
     pending=(await (await request('/api/demo',{headers})).json()).corePending;
-    if (pending===0) break;
+    exercisePending=(await (await request(exercisePath,{headers})).json()).corePending;
+    if (pending===0&&exercisePending===0) break;
     await delay(350);
   }
   assert.equal(pending,0,'Las operaciones deben salir de la cola al quedar confirmadas en Core.');
+  assert.equal(exercisePending,0,'Core también debe confirmar las proyecciones aisladas de la práctica.');
   if(testRetry){
     assert.equal(attempts.get(failedBatch),2,'Se reintentó el mismo lote.');
     assert.equal(delivered.filter(batch=>batch.request_id===failedBatch).length,1,'El lote solo se confirmó una vez.');
@@ -388,6 +440,9 @@ try {
 
   assert.ok(delivered.some(batch=>batch.evidence_kind==='observation'&&batch.provenance.source==='cam-tenis'&&
     batch.provenance.confidence===0.91&&batch.provenance.simulated&&batch.entities.some(entity=>entity.key===observationId)));
+  const isolated=delivered.find(batch=>batch.provenance.practice_generation===initialExercise.generation);
+  assert.ok(isolated.entities.every(entity=>entity.namespace.startsWith('ctgc:practice:')));
+  assert.ok(isolated.relations.every(relation=>relation.target.namespace.startsWith('ctgc:practice:')));
   console.log('Delegación, revocación, observación espacial, inspección y cierre del matrimonio verificados.');
 
 } finally {

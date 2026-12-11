@@ -19,7 +19,7 @@ export const organizationUnits=[
 
 export const siteUnits={
   hoyo:'restaurant-hoyo',snack:'restaurant-snack',tenis:'tennis-team',
-  piscina:'swim-team',golf:'golf-team',hipica:'riding-team',salon:'events-team',entrada:'spatial-unit'
+  piscina:'swim-team',golf:'golf-team',hipica:'riding-team',establos:'riding-team',salon:'events-team',entrada:'spatial-unit'
 };
 
 export function addOrganizationSeed(entities){

@@ -50,7 +50,7 @@ if(process.argv.includes('--after-restart')){
     return response;
   });
   const first=await importReferenceTopology(client,'ctgc');
-  assert.deepEqual(first,{entities:53,relations:36});
+  assert.deepEqual(first,{entities:53,relations:37});
   assert.deepEqual(await importReferenceTopology(client,'ctgc'),first);
   await request('POST','/v1/entityization',{request_id:randomUUID(),source:'ctgc-test',entities:[]},403,'reader');
   const camera=ids.get('cam-tenis');
@@ -92,5 +92,5 @@ if(process.argv.includes('--after-restart')){
     CTGC_ENTITY_TOKEN:tokens.operator,CTGC_ENTITY_NUCLEO_TOKEN:tokens.nucleo
   },(url,options)=>fetch(new URL(url.pathname+url.search,origin),options));
   assert.deepEqual(verification,{observation:true,invocation:true,simulated:true});
-  console.log('Core real sin Scorpio: autenticación, aislamiento, 53 entidades, 36 relaciones, observación y capacidad simulada, con reintentos idempotentes.');
+  console.log('Core real sin Scorpio: autenticación, aislamiento, 53 entidades, 37 relaciones, observación y capacidad simulada, con reintentos idempotentes.');
 }

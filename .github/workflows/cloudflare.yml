@@ -6,6 +6,10 @@ on:
         description: Publicar el Worker verificado en Cloudflare
         type: boolean
         default: false
+      verify_existing:
+        description: Probar la versión publicada sin volver a desplegar
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +20,7 @@ concurrency:
 
 jobs:
   worker:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (inputs.deploy || !inputs.verify_existing)
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
@@ -105,7 +109,10 @@ jobs:
       id-token: write
 
   verify-publication:
-    if: github.ref == 'refs/heads/main' && inputs.deploy
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      ((inputs.deploy && needs.deploy.result == 'success' && needs.publish.result == 'success') ||
+      (!inputs.deploy && inputs.verify_existing))
     needs: [deploy, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 7
@@ -119,7 +126,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright-core install --with-deps chromium
-      - name: Open the published demo from mobile and desktop sessions
+      - name: Open the published demo from mobile, tablet and desktop sessions
         env:
           CTGC_PUBLISHED_URL: https://inmersoxr.github.io/Ctgc/
           CTGC_PUBLISHED_WORKER: ${{ needs.deploy.outputs.worker_url }}

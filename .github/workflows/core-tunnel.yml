@@ -80,7 +80,8 @@ jobs:
               console.log('El endpoint requiere un backend de aplicación para que CTGC en Pages pueda usarlo.');
             }
           } catch (error) {
-            console.error(error.message);
+            const code = error.cause?.code;
+            console.error(/^[A-Z0-9_]+$/.test(code ?? '') ? 'No se pudo alcanzar el túnel de Core (' + code + ').' : error.message);
             process.exitCode = 1;
           }
           JS

@@ -225,7 +225,12 @@ try{
   await mobile.getByRole('heading',{name:'Carnet digital',exact:true}).waitFor();
   await mobile.getByRole('button',{name:'Espacios sociales',exact:true}).waitFor();
   await mobile.getByRole('button',{name:'Presentación',exact:true}).click();
+  const tours=mobile.getByRole('dialog',{name:'Elegir recorrido'});
+  await tours.getByRole('button',{name:'Administración y operación institucional',exact:true}).click();
   await mobile.getByText(/Explora el recinto y abre/).waitFor();
+  await mobile.getByRole('button',{name:'Presentación',exact:true}).click();
+  await tours.getByRole('button',{name:'Jornada del socio y su familia',exact:true}).click();
+  await mobile.getByText(/Reserva una cancha para tu familia/).waitFor();
   assert.equal(await mobile.evaluate(()=>document.documentElement.scrollWidth),390);
   assert.deepEqual(errors,[]);
   console.log('Chromium: 16 perfiles, 3D y relaciones, reserva deportiva y social, limpieza, caja y presupuesto, QR de mesa, accesos y video CCTV, catering con recepción, personal y provisión, menú móvil y recarga.');

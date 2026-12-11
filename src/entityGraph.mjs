@@ -1,7 +1,7 @@
 import { list } from './world.mjs';
 
 export const entityTypes = {
-  organization:'Organización', site:'Instalación', camera:'Cámara', sensor:'Sensor', asset:'Activo',
+  organization:'Organización', site:'Instalación', camera:'Cámara', sensor:'Sensor', asset:'Activo', assetLog:'Registro de revisión',
   task:'Tarea', observation:'Observación', notice:'Aviso', access:'Registro de acceso', invite:'Invitación',
   reservation:'Reserva', event:'Evento', eventRequest:'Solicitud de evento', table:'Mesa', dish:'Plato', order:'Pedido',
   service:'Solicitud de servicio', stock:'Insumo', movement:'Movimiento de inventario',

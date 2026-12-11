@@ -1,8 +1,9 @@
 import {participantRoles} from '../src/participant-roles.mjs';
-import {isSport,list,stockAt} from '../src/world.mjs';
+import {isSocial,isSport,list,stockAt} from '../src/world.mjs';
 import {containsOrganization,entityWithinOrganization} from '../src/organization.mjs';
 import {fingerprint} from './table-access.mjs';
 import {memberCanAct,memberWorld} from './member-access.mjs';
+import {queueProjection} from './queue-projection.mjs';
 
 const day = 86400000;
 const selectGrants = `SELECT g.id,g.person,p.name,g.role,g.unit,g.issuer,g.expires,g.accepted,g.revoked,m.member
@@ -56,7 +57,7 @@ export async function findParticipant(sql,header) {
 
 export function participantIdentity(sql,world,actor) {
   const contexts=sql.exec(selectGrants+' WHERE g.person=? AND g.accepted IS NOT NULL ORDER BY p.name,g.unit,g.role',actor.person).toArray()
-    .filter(grant=>active(sql,grant))
+    .filter(grant=>active(sql,grant)&&world.entities[grant.unit]?.type==='organization')
     .map(({id,role,unit})=>({id,role,unit,name:world.entities[unit]?.name??unit}));
   return {id:actor.person,name:actor.name,role:actor.role,unit:actor.unit,grant:actor.id,member:actor.role==='member'?actor.member:undefined,contexts};
 }
@@ -66,8 +67,10 @@ function canGrant(world,presenter,actor,unit,role) {
   if (!participantRoles.includes(role) || world.entities[unit]?.type!=='organization') return false;
   const sites=list(world,'site').filter(site=>containsOrganization(world.entities,site.unit,unit));
   if (role==='sports'&&!sites.some(isSport)) return false;
+  if (role==='events'&&!sites.some(isSocial)) return false;
+  if (role==='membership'&&!['ctgc','community'].includes(unit)) return false;
   if (['food','waiter','kitchen','pos'].includes(role)&&!sites.some(site=>site.category==='Gastronomía')) return false;
-  if (['cleaning','maintenance','security'].includes(role)&&!sites.length) return false;
+  if (['cleaning','maintenance','security','ops'].includes(role)&&!sites.length) return false;
   if (presenter) return true;
   return actor?.role==='manager' && containsOrganization(world.entities,unit,actor.unit) && (role!=='manager'||unit!==actor.unit);
 }
@@ -104,7 +107,7 @@ function recordGrant(sql,world,id,event,actor,now) {
   }
   const batch={request_id:crypto.randomUUID(),source:'ctgc-demo-access',evidence_kind:'asserted',
     provenance:{event,participant:actor?.person??null,recorded_at:new Date(now).toISOString()},entities,relations};
-  sql.exec('INSERT INTO outbox(payload) VALUES (?)',JSON.stringify(batch));
+  queueProjection(sql,batch,world.generation);
 }
 
 export async function grantRequest(storage,world,request,path,presenter,actor) {
@@ -118,7 +121,8 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
     return storage.transactionSync(()=>{
       const grant = sql.exec(selectGrants+' WHERE g.invite=?',invite).toArray()[0];
       const now = Date.now();
-      if (!active(sql,grant) || grant.accepted || grant.expires<=now) return invalid();
+      if (!active(sql,grant) || grant.accepted || grant.expires<=now || world.entities[grant.unit]?.type!=='organization') return invalid();
+      if (grant.role==='member'&&world.entities[grant.member]?.state!=='Activa') return invalid();
       sql.exec('UPDATE participant_grants SET accepted=?, invite=NULL, session=?, session_expires=? WHERE id=?',
         now,digest,now+7*day,grant.id);
       recordGrant(sql,world,grant.id,'accepted',grant,now);
@@ -143,7 +147,7 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
     const digest=await fingerprint(key);
     return storage.transactionSync(()=>{
       const target=sql.exec(selectGrants+' WHERE g.id=? AND g.person=? AND g.accepted IS NOT NULL',data.id,actor.person).toArray()[0];
-      if (!participantActive(sql,actor)||!active(sql,target)) return denied();
+      if (!participantActive(sql,actor)||!active(sql,target)||world.entities[target.unit]?.type!=='organization') return denied();
       const now=Date.now();
       sql.exec('DELETE FROM participant_sessions WHERE expires<=?',now);
       sql.exec('INSERT INTO participant_sessions VALUES (?,?,?)',digest,target.id,now+7*day);
@@ -211,25 +215,28 @@ export async function grantRequest(storage,world,request,path,presenter,actor) {
 }
 
 const operationalTypes = {
-  manager:['organization','site','budget','document','entry','reservation','session','tee','dining','event','shift','order','task','staff','purchase'],
+  manager:['organization','site','budget','document','entry','reservation','session','tee','dining','event','shift','order','task','staff','purchase','movement'],
   food:['organization','site','dish','table','order','review','task'],
   waiter:['organization','site','dish','table','order','service','dining'],
   kitchen:['organization','site','dish','table','order'],
   pos:['organization','site','dish','table','order','receipt'],
   sports:['organization','site','reservation','session','task','staff','enrollment'],
   hr:['organization','site','staff','task','entry','shift'],
-  finance:['organization','site','entry','close','receipt','order','budget','event','task','purchase'],
+  finance:['organization','site','entry','close','receipt','order','budget','event','task','purchase','movement'],
   cleaning:['organization','site','task','staff'],
-  maintenance:['organization','site','task','staff','asset','observation'],
+  maintenance:['organization','site','task','staff','asset','observation','assetLog'],
   security:['organization','site','camera','sensor','observation','task'],
-  purchase:['organization','site','stock','supplier','purchase','transfer','movement','task']
+  purchase:['organization','site','stock','supplier','purchase','transfer','movement','task'],
+  events:['organization','site','event','eventRequest','reservation','task'],
+  membership:['organization'],
+  ops:['organization','site','reservation','session','tee','dining','event','task','asset','observation','staff']
 };
 
 export function participantWorld(world,actor) {
   if (actor.role==='member')return memberWorld(world,actor.member);
   const types = operationalTypes[actor.role];
   const department={hr:'Recursos humanos',finance:'Contabilidad',cleaning:'Limpieza',purchase:'Compras',
-    maintenance:'Mantenimiento',security:'Seguridad'}[actor.role];
+    maintenance:'Mantenimiento',security:'Seguridad',events:'Eventos'}[actor.role];
   const visible = Object.values(world.entities).filter(entity=>types.includes(entity.type)&&
     entityWithinOrganization(world.entities,entity,actor.unit)&&
     (entity.type!=='task'||!department||entity.department===department)&&
@@ -238,11 +245,20 @@ export function participantWorld(world,actor) {
     .flatMap(id=>[id,stockAt(world,id,dish.site)?.id])));
   for (const stock of list(world,'stock')) if (ingredients.has(stock.id)&&!visible.includes(stock)) visible.push(stock);
   if(actor.role==='purchase'&&world.entities.supplier1)visible.push(world.entities.supplier1);
+  if(actor.role==='events'){
+    const events=new Set(visible.filter(entity=>entity.type==='event').map(entity=>entity.id));
+    visible.push(...['entry','movement'].flatMap(type=>list(world,type)).filter(entity=>events.has(entity.event)));
+    for(const dish of list(world,'dish'))if(!dish.paused)visible.push({id:dish.id,type:'dish',name:dish.name,site:dish.site,price:dish.price});
+  }
+  if(actor.role==='membership'){
+    visible.push(...['member','family','agreement','invite'].flatMap(type=>list(world,type)));
+    visible.push(...list(world,'entry').filter(entry=>entry.method==='Cuota simulada'));
+  }
   const enrolled = new Set(visible.filter(entity=>entity.type==='enrollment').map(entity=>entity.member));
   for (const person of list(world,'member')) if(enrolled.has(person.id))visible.push({id:person.id,type:'member',name:person.name});
   const entities = Object.fromEntries(visible.map(entity=>{
     const {tableSession,member,...safe}=entity;
-    if ((actor.role==='pos'||safe.type==='enrollment')&&member) safe.member=member;
+    if ((actor.role==='pos'||actor.role==='membership'||safe.type==='enrollment')&&member) safe.member=member;
     if (actor.role==='sports'&&safe.type==='session') {
       safe.enrolledCount=list(world,'enrollment').filter(enrollment=>enrollment.session===safe.id).length;
     }
@@ -260,9 +276,11 @@ const actionTypes = {
   hr:{staff:'staff',payroll:'staff',advance:'task'},
   finance:{settle:'entry',advance:'task',approvePurchase:'purchase'},
   cleaning:{advance:'task'},
-  maintenance:{advance:'task'},
+  maintenance:{advance:'task',serviceAsset:'asset'},
   security:{confirm:'observation',advance:'task'},
-  purchase:{receive:'purchase',advance:'task'}
+  purchase:{receive:'purchase',advance:'task'},
+  events:{advance:'task',eventClose:'event',cancel:'reservation',reschedule:'reservation'},
+  ops:{advance:'task'}
 };
 
 export function participantCanAct(world,actor,role,action,data) {
@@ -271,6 +289,16 @@ export function participantCanAct(world,actor,role,action,data) {
   const matches=(id,type)=>typeof id==='string' && world.entities[id]?.type===type && entityWithinOrganization(world.entities,world.entities[id],actor.unit);
   if (role==='manager') return ['budget','document'].includes(action) ||
     (action==='newUnit'&&matches(data.parent,'organization')) || (action==='approvePurchase'&&matches(data.id,'purchase'));
+  if (role==='membership') return ['member','invite'].includes(action)||
+    (action==='dues'&&typeof data.id==='string'&&world.entities[data.id]?.type==='member');
+  if (role==='events') {
+    const dishAllowed=!data.dish||(world.entities[data.dish]?.type==='dish'&&!world.entities[data.dish].paused);
+    if(action==='event')return matches(data.site,'site')&&dishAllowed;
+    if(action==='quoteWedding')return matches(data.id,'eventRequest')&&dishAllowed;
+    if(action==='reserve')return matches(data.site,'site');
+    if(action==='reschedule'&&!matches(data.site,'site'))return false;
+  }
+  if (role==='ops'&&action==='assign')return matches(data.id,'task')&&matches(data.staff,'staff');
   if (role==='sports' && action==='reserve') return matches(data.site,'site');
   if (role==='sports' && action==='schedule') return matches(data.site,'site')&&matches(data.staff,'staff');
   if (role==='sports' && action==='reschedule' && !matches(data.site,'site')) return false;
@@ -288,7 +316,7 @@ export function participantCanAct(world,actor,role,action,data) {
   if (role==='finance' && action==='close') return true;
   if (role==='finance' && action==='journal') return (!data.budget||matches(data.budget,'budget'))&&
     (!data.event||matches(data.event,'event'));
-  if (['cleaning','maintenance'].includes(role)&&action==='task') return matches(data.site,'site')&&
+  if (['cleaning','maintenance','ops'].includes(role)&&action==='task') return matches(data.site,'site')&&
     (!data.assignee||matches(data.assignee,'staff'))&&(!data.asset||matches(data.asset,'asset'));
   const type = actionTypes[role]?.[action];
   return typeof type==='string' && matches(data.id,type);
