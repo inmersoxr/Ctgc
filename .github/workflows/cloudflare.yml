@@ -45,12 +45,14 @@ jobs:
           CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
           CTGC_ENTITY_ORIGIN: ${{ secrets.CTGC_ENTITY_ORIGIN }}
         run: |
+          missing=0
           for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CTGC_ENTITY_TOKEN CTGC_ENTITY_ORIGIN; do
             if [[ -z "${!name}" ]]; then
               echo "::error::El secreto de Actions $name no está disponible en este repositorio."
-              exit 1
+              missing=1
             fi
           done
+          exit "$missing"
       - name: Deploy Worker and check upstream authentication
         if: inputs.deploy
         env:

@@ -6,7 +6,7 @@ import {dirname,join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {convertV4MiniflareOptions,Miniflare} from 'miniflare';
-import {chromium} from 'playwright-core';
+import {chromium,devices} from 'playwright-core';
 
 const folder = await mkdtemp(join(tmpdir(),'ctgc-worker-test-'));
 const frontend = 'http://127.0.0.1:4310';
@@ -62,7 +62,7 @@ try {
   assert.ok(running,'La interfaz compilada está disponible.');
   browser=await chromium.launch({executablePath:process.env.CHROMIUM??'/usr/bin/chromium',
     headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader']});
-  const page = await (await browser.newContext({viewport:{width:1440,height:920}})).newPage();
+  const page = await (await browser.newContext(devices['Pixel 7'])).newPage();
   const kitchen = await (await browser.newContext({viewport:{width:1440,height:920}})).newPage();
   async function login(tab,url) {
     await tab.goto(url);
