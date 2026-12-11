@@ -318,14 +318,34 @@ export function apply(world, role, action, data={}, key=crypto.randomUUID(), now
       if(action==='tablePay')check(ownedOrder(subject)&&subject.paymentRequest==='Mercado Pago simulado'&&data.method===subject.paymentRequest,'Solicita primero el pago simulado desde la mesa.');
       check(!subject.event,'El catering se liquida en la contabilidad del evento.');
       check(subject.state==='Entregado','La cuenta debe estar entregada y pendiente.');
-      check(['Membresía','Tarjeta simulada','Mercado Pago simulado','Efectivo'].includes(data.method),'Método inválido.');
+      const methods=['Membresía','Tarjeta simulada','Mercado Pago simulado','Efectivo'];
       const discount=action==='tablePay'?0:Number(data.discount||0);
       check(Number.isInteger(discount)&&discount>=0&&discount<=10,'Descuento fuera del límite autorizado (10%).');
       const amount=Math.round(subject.total*(100-discount)/100);
-      if(data.method==='Membresía')check(subject.member,'El pedido no está asociado a una membresía.');
-      if(data.method==='Membresía')get(subject.member,'member').balance+=amount;
-      add('entry','Venta gastronómica',{amount,site:subject.site,method:data.method,source:subject.id,member:data.method==='Membresía'?subject.member:undefined,account:data.method==='Membresía'?'Por cobrar':'Ingresos'});
-      add('receipt','Recibo '+key.slice(0,5).toUpperCase(),{amount,order:subject.id,method:data.method,parts:Number(data.parts)===2?[Math.ceil(amount/2),Math.floor(amount/2)]:[amount]});
+      check(action==='tablePay'||data.parts==null||['1','2'].includes(String(data.parts)),'Selecciona una o dos partes.');
+      const split=action==='pay'&&Number(data.parts)===2;
+      const explicitAmount=data.firstAmount!=null&&data.firstAmount!=='';
+      const first=split?(explicitAmount?Number(data.firstAmount):Math.ceil(amount/2)):amount;
+      if(split)check(Number.isInteger(first)&&first>0&&first<amount,'La primera parte debe ser menor que el total y mayor que cero.');
+      const payments=[{amount:first,method:data.method}];
+      if(split)payments.push({amount:amount-first,method:data.secondMethod||data.method});
+      const grouped=new Map();
+      for(const payment of payments){
+        check(methods.includes(payment.method),'Método inválido.');
+        grouped.set(payment.method,(grouped.get(payment.method)||0)+payment.amount);
+      }
+      if(grouped.has('Membresía')){
+        check(subject.member,'El pedido no está asociado a una membresía.');
+        get(subject.member,'member').balance+=grouped.get('Membresía');
+      }
+      let index=0;
+      for(const [method,value] of grouped){
+        add('entry','Venta gastronómica',{amount:value,site:subject.site,method,source:subject.id,
+          member:method==='Membresía'?subject.member:undefined,account:method==='Membresía'?'Por cobrar':'Ingresos'},index===0?'':'-'+(index+1));
+        index++;
+      }
+      add('receipt','Recibo '+key.slice(0,5).toUpperCase(),{amount,order:subject.id,
+        method:grouped.size===1?data.method:'Pago combinado',parts:payments.map(payment=>payment.amount),payments});
       subject.state='Liquidado';
       for(const request of list(w,'service'))if(request.order===subject.id)request.state='Atendida';
       if(subject.table&&!list(w,'order').some(o=>o.table===subject.table&&o.state!=='Liquidado'))get(subject.table,'table').state='Libre';

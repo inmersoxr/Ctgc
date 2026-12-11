@@ -47,8 +47,8 @@ function Card({title,icon:Icon,children,action,className=''}) {
 function Rows({data,empty='Todavía no hay registros.',render}) {
   return data.length?<div className="rows">{data.map(e=><div className="row" key={e.id}>{render(e)}</div>)}</div>:<p className="empty">{empty}</p>;
 }
-function Field({name,label,options,type='text',defaultValue,required=true,min}) {
-  return <label className="field">{label}{options?<select name={name} required={required} defaultValue={defaultValue}>{options.map(o=>Array.isArray(o)?<option value={o[0]} key={o[0]}>{o[1]}</option>:<option key={o}>{o}</option>)}</select>:<input name={name} type={type} defaultValue={defaultValue} required={required} min={min} maxLength={120}/>}</label>;
+function Field({name,label,options,type='text',defaultValue,required=true,min,max,placeholder}) {
+  return <label className="field">{label}{options?<select name={name} required={required} defaultValue={defaultValue}>{options.map(o=>Array.isArray(o)?<option value={o[0]} key={o[0]}>{o[1]}</option>:<option key={o}>{o}</option>)}</select>:<input name={name} type={type} defaultValue={defaultValue} required={required} min={min} max={max} placeholder={placeholder} maxLength={120}/>}</label>;
 }
 const opts=arr=>arr.map(e=>[e.id,e.name]);
 const formData=e=>Object.fromEntries(new FormData(e.currentTarget));
@@ -254,11 +254,24 @@ function Food({w,role,run,tableContext=null,tableSession=null,dining=null}) {
       {o.paymentRequest&&<small>Cuenta solicitada · {o.paymentRequest}</small>}
       {role==='member'&&o.state==='Entregado'&&o.paymentRequest==='Mercado Pago simulado'&&<button className="primary" onClick={()=>run('tablePay',{id:o.id,method:o.paymentRequest})}>Simular pago desde la mesa</button>}
       {role==='member'&&o.state==='Liquidado'&&(!list(w,'review').some(r=>r.order===o.id)?<Form label="Enviar reseña" onSubmit={d=>run('review',{...d,id:o.id})}><Field name="rating" label="Puntuación" options={['5','4','3','2','1']}/><Field name="comment" label="Comentario" required={false}/></Form>:<div><small>Reseña guardada.</small>{list(w,'review').find(r=>r.order===o.id)?.rating>=4&&<a className="link" href="https://www.google.com/maps/search/?api=1&query=Cuenca+Tenis+%26+Golf+Club" target="_blank" rel="noreferrer">Buscar el club en Google</a>}</div>)}
-      {role==='pos'&&!o.event&&o.state==='Entregado'&&<Form label={'Liquidar '+money(o.total)} onSubmit={d=>run('pay',{...d,id:o.id})}><Field name="method" label="Forma de pago" options={[...(o.member?['Membresía']:[]),'Tarjeta simulada','Mercado Pago simulado','Efectivo']} defaultValue={o.paymentRequest}/><Field name="discount" label="Descuento (%)" type="number" min={0} defaultValue={0}/><Field name="parts" label="Dividir recibo" options={[[1,'Una parte'],[2,'Dos partes']]}/></Form>}
+      {role==='pos'&&!o.event&&o.state==='Entregado'&&<Settlement order={o} run={run}/>}
       </article>)}</div>
       {!orders.length&&<p className="empty">Aún no hay pedidos en este establecimiento.</p>}
     </Card>{previewDish&&<DishPreview dish={previewDish} close={()=>setPreviewDish(null)}/>}{role==='waiter'&&<Records w={w} type="service" title="Solicitudes de atención" filter={e=>e.site===site} actions={e=>e.state==='Pendiente'&&<button className="outline" onClick={()=>run('serve',{id:e.id})}>Marcar atendida</button>}/>}{role==='pos'&&<Records w={w} type="receipt" title="Recibos simulados" filter={e=>w.entities[e.order]?.site===site}/>}{role==='food'&&<><Records w={w} type="event" title="Catering por preparar" filter={e=>w.entities[e.dish]?.site===site} actions={e=>!list(w,'order').some(o=>o.event===e.id)&&<button className="outline" onClick={()=>run('catering',{id:e.id})}>Enviar catering a cocina</button>}/><Records w={w} type="review" title="Reseñas de este local" filter={e=>e.site===site}/><DepartmentTasks w={w} run={run} department="Gastronomía"/></>}
   </>;
+}
+function Settlement({order,run}) {
+  const [split,setSplit]=useState(false);
+  const methods=[...(order.member?['Membresía']:[]),'Tarjeta simulada','Mercado Pago simulado','Efectivo'];
+  return <Form label={'Liquidar '+money(order.total)} onSubmit={data=>run('pay',{...data,id:order.id,parts:split?2:1})}>
+    <Field name="method" label={split?'Forma de pago de la primera parte':'Forma de pago'} options={methods} defaultValue={order.paymentRequest}/>
+    <Field name="discount" label="Descuento (%)" type="number" min={0} max={10} defaultValue={0}/>
+    <label><input type="checkbox" checked={split} onChange={event=>setSplit(event.target.checked)}/> Dividir cuenta</label>
+    {split&&<>
+      <Field name="firstAmount" label="Primera parte (centavos)" type="number" min={1} required={false} placeholder="Mitad del total"/>
+      <Field name="secondMethod" label="Forma de pago de la segunda parte" options={methods}/>
+    </>}
+  </Form>;
 }
 function DishPreview({dish,close}) {
   return <div className="overlay" onClick={close}><section className="card dialog" role="dialog" aria-modal="true"
@@ -271,7 +284,7 @@ function DishPreview({dish,close}) {
 function Records({w,type,title,actions,filter=()=>true,extra}) {
   const openEntity=useContext(EntityContext);
   const arr=list(w,type).filter(filter);
-  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),Number.isFinite(e.start)&&dates.format(e.start),e.guests&&e.guests+' personas'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
+  return <Card title={title} icon={ClipboardList} action={extra}><Rows data={arr} render={e=><><div className="row-main"><button className="plain entity-name" onClick={()=>openEntity(e.id)}><b>{e.name}</b></button><small>{[e.site&&w.entities[e.site]?.name,e.department,e.family,e.category,e.shift,e.code,e.type==='member'&&memberCard(e.id),e.method,e.payments?.length>1&&e.payments.map(payment=>payment.method+' '+money(payment.amount)).join(' + '),e.account,e.settled&&'Liquidado',e.assignee&&w.entities[e.assignee]?.name,e.procedure,e.inspection,e.kind,e.rating&&e.rating+'/5',e.comment,e.budget&&w.entities[e.budget]?.name,e.contract,e.catering,e.qty!=null&&e.qty+' '+(e.unit||'unidades'),e.amount!=null&&money(e.amount),e.balance!=null&&'Saldo '+money(e.balance),Number.isFinite(e.start)&&dates.format(e.start),e.guests&&e.guests+' personas'].filter(Boolean).join(' · ')}</small></div>{e.state&&<Tag>{e.state}</Tag>}{actions?.(e)}</>}/></Card>;
 }
 function DepartmentTasks({w,run,department}) {
   return <Records w={w} type="task" title="Coordinación del departamento" filter={e=>e.department===department} actions={e=>nextTask[e.state]&&<>

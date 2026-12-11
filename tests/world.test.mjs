@@ -220,3 +220,19 @@ test('a member can accept their own wedding quote once, producing shared operati
   assert.equal(list(w,'entry').filter(e=>e.event===event.id).length,2);
   assert.throws(()=>apply(w,'member','acceptWedding',{id},'repeat',now),/Cotización no disponible/);
 });
+
+test('a split bill posts each payment method once and only charges the membership portion',()=>{
+  let w=apply(seed(),'member','order',{table:'mesa',lines:[{id:'steak',qty:1}]},'split',now);
+  const id='order-split',line='0';
+  w=apply(w,'kitchen','prepare',{id,line},'split-prepare',now);
+  w=apply(w,'kitchen','ready',{id,line},'split-ready',now);
+  w=apply(w,'waiter','deliver',{id},'split-deliver',now);
+  const data={id,parts:2,firstAmount:1000,method:'Efectivo',secondMethod:'Membresía'};
+  assert.throws(()=>apply(w,'pos','pay',{...data,firstAmount:1890},'invalid-split',now),/primera parte/);
+  w=apply(w,'pos','pay',data,'split-pay',now);
+  assert.equal(w,apply(w,'pos','pay',data,'split-pay',now));
+  assert.throws(()=>apply(w,'pos','pay',data,'duplicate-split',now),/pendiente/);
+  assert.equal(w.entities.m1.balance,890);
+  assert.deepEqual(w.entities['receipt-split-pay'].payments,[{amount:1000,method:'Efectivo'},{amount:890,method:'Membresía'}]);
+  assert.deepEqual(list(w,'entry').filter(entry=>entry.source===id).map(entry=>[entry.amount,entry.account]),[[1000,'Ingresos'],[890,'Por cobrar']]);
+});

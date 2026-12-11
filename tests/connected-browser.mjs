@@ -98,6 +98,16 @@ try {
   assert.equal((await guestAction('member','requestBill',{id:orderId,method:'Efectivo'})).status,403);
   assert.equal((await guestAction('member','service',{table:'mesa2',name:'Solicitar mesero'})).status,403);
   assert.equal((await request('/api/demo/core',{headers:guestHeaders})).status,403);
+  const action = (role,verb,data)=>request('/api/demo/actions',{method:'POST',headers,
+    body:JSON.stringify({id:randomUUID(),role,action:verb,data})});
+  assert.equal((await action('waiter','deliver',{id:orderId})).status,200);
+  const split = {id:orderId,parts:2,firstAmount:1000,method:'Efectivo',secondMethod:'Tarjeta simulada'};
+  const paid = await Promise.all([action('pos','pay',split),action('pos','pay',split)]);
+  assert.deepEqual(paid.map(response=>response.status).sort(),[200,409]);
+  const settlement = await paid.find(response=>response.ok).json();
+  const receipt = Object.values(settlement.world.entities).find(entity=>entity.type==='receipt'&&entity.order===orderId);
+  assert.deepEqual(receipt.parts,[1000,890]);
+  await page.getByText('Liquidado',{exact:true}).first().waitFor();
   const start = '2027-07-13T16:00:00Z';
   const command = {role:'sports',action:'reserve',data:{site:'tenis',start,duration:60}};
   const send = id=>request('/api/demo/actions',{method:'POST',headers,body:JSON.stringify({...command,id})});
@@ -109,7 +119,7 @@ try {
   const repeat=await send(ids[reserved]);
   assert.equal((await repeat.json()).world.revision,world.revision);
   await page.reload();
-  await page.getByText('Listo',{exact:true}).first().waitFor();
+  await page.getByText('Liquidado',{exact:true}).first().waitFor();
   let pending = -1;
   for (let i=0;i<30;i++) {
     pending=(await (await request('/api/demo',{headers})).json()).corePending;
