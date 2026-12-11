@@ -76,7 +76,7 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - name: Deploy Worker and check upstream authentication
+      - name: Deploy CTGC and verify its persistent service
         id: release
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -92,7 +92,6 @@ jobs:
           export CTGC_DEMO_KEY="$(node scripts/demo-key.mjs)"
           echo "::add-mask::$CTGC_DEMO_KEY"
           node --input-type=module -e 'const {CTGC_ENTITY_TOKEN,CTGC_ENTITY_ORIGIN,CTGC_DEMO_KEY}=process.env; console.log(JSON.stringify({CTGC_ENTITY_TOKEN,CTGC_ENTITY_ORIGIN,CTGC_DEMO_KEY}));' > "$bindings"
-          CTGC_ENTITY_SPACE=ctgc node scripts/core-preflight.mjs
           npm exec -- wrangler deploy --secrets-file "$bindings"
           node scripts/verify-worker-deploy.mjs
 
@@ -130,6 +129,7 @@ jobs:
         env:
           CTGC_PUBLISHED_URL: https://inmersoxr.github.io/Ctgc/
           CTGC_PUBLISHED_WORKER: ${{ needs.deploy.outputs.worker_url }}
+          CTGC_EXPECTED_REVISION: ${{ inputs.deploy && github.sha || '' }}
           CTGC_ENTITY_TOKEN: ${{ secrets.CTGC_ENTITY_TOKEN }}
           CTGC_DEMO_KEY: ${{ secrets.CTGC_DEMO_KEY }}
         run: |

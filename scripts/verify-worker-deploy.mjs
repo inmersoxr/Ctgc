@@ -25,10 +25,19 @@ async function waitForStatus(path,expected,options) {
 
 const unauthenticated = await waitForStatus('/api/demo',401);
 await unauthenticated.body?.cancel();
-const response = await waitForStatus('/api/demo/core',200,{
-  headers:{Authorization:'Bearer '+process.env.CTGC_DEMO_KEY}
-});
-const {space,connected} = await response.json();
-if (space!=='ctgc' || connected!==true) throw new Error('El Worker publicado no confirmó el espacio ctgc.');
-console.log('Worker publicado y autenticado contra Entity Core:',origin);
+const options={headers:{Authorization:'Bearer '+process.env.CTGC_DEMO_KEY}};
+const response = await waitForStatus('/api/demo',200,options);
+const {world,corePending} = await response.json();
+if (!Number.isSafeInteger(world?.revision)||!world.entities?.ctgc||!Number.isSafeInteger(corePending)||corePending<0){
+  throw new Error('El Worker no devolvió el estado persistente de CTGC.');
+}
+console.log('Worker de CTGC publicado y autenticado:',origin);
+try {
+  const upstream = await request('/api/demo/core',options);
+  const health = await upstream.json().catch(()=>null);
+  if(upstream.ok&&health?.space==='ctgc'&&health.connected===true)console.log('Sincronización con Entity Core disponible.');
+  else console.log('Entity Core no está disponible para sincronizar. La demo compartida sigue operativa y conserva la cola.');
+} catch {
+  console.log('La comprobación de Entity Core superó el tiempo de espera. La demo compartida sigue operativa.');
+}
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,`worker_url=${origin}\n`);

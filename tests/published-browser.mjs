@@ -5,9 +5,10 @@ const {CTGC_PUBLISHED_URL,CTGC_DEMO_KEY,CHROMIUM} = process.env;
 assert.ok(CTGC_PUBLISHED_URL&&CTGC_DEMO_KEY,'Falta configuración de verificación.');
 const release=await fetch(new URL('ctgc-release.json',CTGC_PUBLISHED_URL),{signal:AbortSignal.timeout(12000),redirect:'error'});
 assert.equal(release.status,200);
-const {worker}=await release.json();
+const {worker,revision}=await release.json();
 assert.equal(worker,'https://ctgc-demo-api.drbrownlabs.workers.dev','La versión publicada debe usar el Worker autorizado de CTGC.');
 if(process.env.CTGC_PUBLISHED_WORKER)assert.equal(worker,process.env.CTGC_PUBLISHED_WORKER);
+if(process.env.CTGC_EXPECTED_REVISION)assert.equal(revision,process.env.CTGC_EXPECTED_REVISION);
 const browser = await chromium.launch({executablePath:CHROMIUM,headless:true,args:['--no-sandbox','--enable-unsafe-swiftshader']});
 
 async function login(context,url) {
